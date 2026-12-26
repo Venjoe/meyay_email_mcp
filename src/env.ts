@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { parseEnv } from 'node:util';
-import { enterHome } from './home.js';
+import { enterHome, isFile } from './home.js';
 
 /** Also reads UTF-16, in which Windows PowerShell saves files, and drops a byte order mark. */
 export function readEnvText(file: string): string {
@@ -20,7 +20,7 @@ export function loadEnvFile(): void {
   const configured = process.env.ENV_FILE_PATH?.trim();
   const file = configured || './.env';
   // Without a configured file the defaults could mean another database, so that must not pass unnoticed
-  if (!configured && !fs.existsSync(file)) return;
+  if (!configured && !isFile(file)) return;
   for (const [name, value] of Object.entries(parseEnv(readEnvText(file)))) process.env[name] ??= value;
   // Changes are saved to ENV_FILE_PATH, so it must not name another file than the one just read.
   // One that does not exist is harmless, such as /app/.env outside the container

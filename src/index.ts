@@ -25,8 +25,15 @@ import { MailService } from './services/mail-service.js';
 
 function main() {
   loadEnvFile();
+  const config = loadConfig();
+  const secretFiles = [
+    config.envFilePath,
+    config.credentialsFilePath,
+    config.sqliteDbPath,
+    ...config.accounts.map((account) => ('privateKeyPath' in account ? account.privateKeyPath : undefined)),
+  ].filter((file) => file !== undefined);
   // In the container only the server's own user exists
-  const exposed = process.env.DOCKER_CONTAINER === 'true' ? [] : findExposedFiles(process.cwd());
+  const exposed = process.env.DOCKER_CONTAINER === 'true' ? [] : findExposedFiles(process.cwd(), secretFiles);
   if (exposed.length > 0) {
     console.warn(
       JSON.stringify({
@@ -37,7 +44,6 @@ function main() {
       })
     );
   }
-  const config = loadConfig();
   const db = openDatabase(config.sqliteDbPath);
   const policyStore = new PolicyStore(db);
   const auditStore = new AuditStore(db);

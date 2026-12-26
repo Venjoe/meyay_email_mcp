@@ -118,6 +118,21 @@ test('without a deployment in the working directory, everything uses the folder 
   assert.match(run(script('m365-account.mjs'), ['enable', 'work', '1'.repeat(32), '2'.repeat(32)]).output, /run 'cert work' first/);
   assert.deepEqual(fs.readdirSync(elsewhere), ['.env']);
 
+  // One absolute path does not make the current folder a deployment, nor does a folder named .env
+  const elsewhereStore = { CREDENTIALS_FILE_PATH: path.join(home, 'data/credentials.enc') };
+  assert.equal(run(cli, ['password', 'status'], elsewhereStore).status, 0);
+  fs.rmSync(path.join(elsewhere, '.env'));
+  fs.mkdirSync(path.join(elsewhere, '.env'));
+  assert.equal(run(cli, ['key', 'list']).status, 0);
+  assert.match(run(script('m365-account.mjs'), ['enable', 'work', '1'.repeat(32), '2'.repeat(32)]).output, /run 'cert work' first/);
+  assert.deepEqual(fs.readdirSync(elsewhere), ['.env']);
+
+  // init must not create files that the server would then ignore
+  const redirected = run(cli, ['init'], { EMAIL_MCP_HOME: path.join(user, 'other'), ENV_FILE_PATH: './settings.env' });
+  assert.equal(redirected.status, 1);
+  assert.match(redirected.output, /ENV_FILE_PATH/);
+  assert.equal(fs.existsSync(path.join(user, 'other')), false);
+
   // A folder of choice. A lost .env must not be replaced: its key is the only one that opens the credentials.
   const chosen = path.join(user, 'chosen');
   assert.equal(run(cli, ['init'], { EMAIL_MCP_HOME: chosen }).status, 0);
@@ -135,9 +150,33 @@ test('files that other users of the computer can read are reported', (t) => {
   const dir = tempDir(t);
   fs.writeFileSync(path.join(dir, '.env'), '', { mode: 0o600 });
   assert.deepEqual(findExposedFiles(dir), []);
-  if (process.platform === 'win32') execFileSync('icacls', [path.join(dir, '.env'), '/grant', '*S-1-5-32-545:R'], { stdio: 'ignore' });
-  else fs.chmodSync(path.join(dir, '.env'), 0o644);
+  const allow = (name: string, windowsRight: string, mode: number) => {
+    if (process.platform === 'win32') execFileSync('icacls', [path.join(dir, name), '/grant', `*S-1-5-32-545:${windowsRight}`], { stdio: 'ignore' });
+    else fs.chmodSync(path.join(dir, name), mode);
+  };
+  allow('.env', 'W', 0o622);
+  assert.deepEqual(findExposedFiles(dir), []);
+  allow('.env', 'R', 0o644);
   assert.deepEqual(findExposedFiles(dir), ['.env']);
+
+  // Files that the settings name are checked too, unless their folder already is
+  fs.writeFileSync(path.join(dir, 'my.env'), '', { mode: 0o600 });
+  fs.mkdirSync(path.join(dir, 'data'), { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'data/credentials.enc'), '');
+  allow('my.env', 'R', 0o644);
+  allow('data/credentials.enc', 'R', 0o644);
+  assert.deepEqual(findExposedFiles(dir, ['./my.env', './data/credentials.enc', 'missing']), ['.env', './my.env']);
+
+  // Without a temporary folder nothing can be found out on Windows, which must not stop the server
+  const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  for (const name of Object.keys(saved)) process.env[name] = path.join(dir, 'gone');
+  assert.doesNotThrow(() => findExposedFiles(dir));
 });
 
 test('the server starts from a folder with .env and stops cleanly', async (t) => {

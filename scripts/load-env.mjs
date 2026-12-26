@@ -4,8 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 
-const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
+const DEPLOYMENT_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'SQLITE_DB_PATH'];
 const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH)\s*=/im;
+
+const isFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() === false;
 
 function readEnvText(file) {
   const bytes = fs.readFileSync(file);
@@ -17,10 +19,10 @@ function resolveHome() {
   const chosen = process.env.EMAIL_MCP_HOME?.trim();
   if (chosen) return path.resolve(chosen);
   if (
-    PATH_SETTINGS.some((name) => process.env[name]?.trim()) ||
+    DEPLOYMENT_SETTINGS.some((name) => process.env[name]?.trim()) ||
     fs.existsSync('config/accounts.json') ||
     fs.existsSync('data/email-mcp.db') ||
-    (fs.existsSync('.env') && OWN_SETTING.test(readEnvText('.env')))
+    (isFile('.env') && OWN_SETTING.test(readEnvText('.env')))
   ) {
     return process.cwd();
   }
@@ -38,7 +40,7 @@ if (process.env.DOCKER_CONTAINER !== 'true') {
   process.chdir(resolveHome());
   const configured = process.env.ENV_FILE_PATH?.trim();
   const file = configured || './.env';
-  if (configured || fs.existsSync(file)) {
+  if (configured || isFile(file)) {
     for (const [name, value] of Object.entries(parseEnv(readEnvText(file)))) process.env[name] ??= value;
     const named = process.env.ENV_FILE_PATH?.trim();
     if (named && named !== file && fs.existsSync(named) && fs.realpathSync.native(named) !== fs.realpathSync.native(file)) {

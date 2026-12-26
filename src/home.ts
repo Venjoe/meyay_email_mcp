@@ -6,14 +6,20 @@ import path from 'node:path';
 import { readEnvText } from './env.js';
 
 const FOLDER = 'email-mcp-server';
-const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
+/** Set in the environment, these name the parts of a deployment that belongs to the working directory. */
+const DEPLOYMENT_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'SQLITE_DB_PATH'];
 /** Settings that tell a .env file of this server from one of another project. */
 const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH)\s*=/im;
+
+/** Some projects have a folder named .env. A named pipe, as password managers provide it, does count. */
+export function isFile(file: string): boolean {
+  return fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() === false;
+}
 
 function isDeployment(dir: string): boolean {
   if (['config/accounts.json', 'data/email-mcp.db'].some((file) => fs.existsSync(path.join(dir, file)))) return true;
   const envFile = path.join(dir, '.env');
-  return fs.existsSync(envFile) && OWN_SETTING.test(readEnvText(envFile));
+  return isFile(envFile) && OWN_SETTING.test(readEnvText(envFile));
 }
 
 /** The standard place for an application's data on this system. */
@@ -32,7 +38,7 @@ function defaultHome(): string {
 export function resolveHome(): string {
   const chosen = process.env.EMAIL_MCP_HOME?.trim();
   if (chosen) return path.resolve(chosen);
-  if (PATH_SETTINGS.some((name) => process.env[name]?.trim()) || isDeployment(process.cwd())) return process.cwd();
+  if (DEPLOYMENT_SETTINGS.some((name) => process.env[name]?.trim()) || isDeployment(process.cwd())) return process.cwd();
   return defaultHome();
 }
 
@@ -50,6 +56,11 @@ export function enterHome(): void {
 
 /** Creates what is missing in the home folder and returns the folder and the new files. */
 export function initHome(): { home: string; created: string[] } {
+  // The new files would not be the ones that the server reads
+  const redirected = [...DEPLOYMENT_SETTINGS, 'CREDENTIALS_FILE_PATH'].filter((name) => process.env[name]?.trim());
+  if (redirected.length > 0) {
+    throw new Error(`init creates the standard files only. Unset ${redirected.join(', ')}, or create the files yourself.`);
+  }
   const home = resolveHome();
   const envFile = path.join(home, '.env');
   if (!fs.existsSync(envFile) && fs.existsSync(path.join(home, 'data/credentials.enc'))) {
@@ -76,26 +87,41 @@ export function initHome(): { home: string; created: string[] } {
 }
 
 /** Everyone, all users of the computer, everybody who signed in, and guests, as Windows abbreviates them. */
-const OTHERS_MAY = /\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(WD|BU|AU|BG|IU)\)/;
+const OTHERS_ALLOWED = /\(A;[^;)]*;([^;)]*);[^;)]*;[^;)]*;(?:WD|BU|AU|BG|IU)\)/g;
+
+/** Rights are a number or a list of two-letter codes: file or generic, all or read, and CC for reading data. */
+function includesRead(rights: string): boolean {
+  if (rights.startsWith('0x')) return (BigInt(rights) & 0x90000001n) !== 0n;
+  return (rights.match(/../g) ?? []).some((code) => ['FA', 'FR', 'GA', 'GR', 'CC'].includes(code));
+}
 
 /** Windows ignores file modes. icacls writes the permissions in a form that does not depend on the language. */
-function windowsOthersMay(file: string): boolean {
+function windowsOthersMayRead(file: string): boolean {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-acl-'));
   try {
     const list = path.join(dir, 'acl');
     const { status } = spawnSync('icacls', [file, '/save', list, '/q'], { stdio: 'ignore', windowsHide: true });
-    return status === 0 && OTHERS_MAY.test(fs.readFileSync(list, 'utf16le'));
+    return status === 0 && [...fs.readFileSync(list, 'utf16le').matchAll(OTHERS_ALLOWED)].some(([, rights]) => includesRead(rights!));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-/** Private files and folders in `home` that other users of the computer can open. */
-export function findExposedFiles(home: string): string[] {
-  const isExposed = (file: string) =>
-    process.platform === 'win32' ? windowsOthersMay(file) : (fs.statSync(file).mode & 0o044) !== 0;
-  return ['.env', 'data', 'certs'].filter((name) => {
-    const file = path.join(home, name);
-    return fs.existsSync(file) && isExposed(file);
+/**
+ * Private files and folders in `home`, and `others` that the settings name, which other users of the computer
+ * can open. Failing to find out is not an error: this only serves a warning.
+ */
+export function findExposedFiles(home: string, others: string[] = []): string[] {
+  const folders = ['data', 'certs'];
+  // The check of the folder covers what is in it
+  const outside = others.filter((file) => !folders.includes(path.relative(home, path.resolve(home, file)).split(path.sep)[0]!));
+  return [...new Set(['.env', ...folders, ...outside])].filter((name) => {
+    const file = path.resolve(home, name);
+    try {
+      if (!fs.existsSync(file)) return false;
+      return process.platform === 'win32' ? windowsOthersMayRead(file) : (fs.statSync(file).mode & 0o044) !== 0;
+    } catch {
+      return false;
+    }
   });
 }
