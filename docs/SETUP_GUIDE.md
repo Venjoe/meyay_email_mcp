@@ -1,6 +1,6 @@
 # Detailed Setup & Operations Guide
 
-This guide walks through deploying `email-mcp-server` with Docker on a Linux server (x64 or ARM64). It uses these example mailboxes; replace the aliases and addresses with your own and leave out the types you do not need:
+This guide walks through deploying `email-mcp-server` with Docker on a Linux server (x64 or ARM64). To run it with Node.js alone, also on Windows and macOS, see the [README](../README.md#without-docker-windows-macos-linux). This guide uses these example mailboxes; replace the aliases and addresses with your own and leave out the types you do not need:
 
 | Alias | Email | Provider Mode |
 | --- | --- | --- |
@@ -57,7 +57,9 @@ sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
 `email-mcp-server` encrypts Hotmail's rotating OAuth2 refresh token using **AES-256-GCM** inside `./data/credentials.enc`.
 
 ```bash
-./scripts/generate-master-key.sh
+node scripts/generate-master-key.mjs
+# or, without Node.js on this computer:
+docker run --rm node:24-bookworm-slim node -p "crypto.randomBytes(32).toString('base64')"
 ```
 
 Paste the base64 output into `.env`:
@@ -85,9 +87,9 @@ Summary for each tenant:
    chmod 600 certs/*.key.pem
    ```
    > **Docker non-root UID note:** The container runs as `APP_UID:APP_GID` from `.env` (default `1000:1000`). Files in `./certs/` must be owned by that user; never make them world-readable.
-5. Fill `tenantId`, `clientId`, `certThumbprint` (SHA-1 hex without colons), and `privateKeyPath` (e.g. `/app/certs/work.key.pem` when running inside Docker) in `config/accounts.json`.
+5. Fill `tenantId`, `clientId`, `certThumbprint` (SHA-1 hex without colons), and `privateKeyPath` (e.g. `./certs/work.key.pem`) in `config/accounts.json`.
 
-> **Path tip:** In `docker-compose.yml`, `./certs` is mounted to `/app/certs:ro`. So inside `config/accounts.json` for Docker deployment, use `/app/certs/work.key.pem` (not `./certs/work.key.pem`).
+> **Path tip:** In `docker-compose.yml`, `./certs` is mounted to `/app/certs:ro`, and the server runs in `/app`. `./certs/work.key.pem` therefore works with and without Docker.
 
 ---
 
@@ -114,11 +116,10 @@ Personal Microsoft accounts (MSA) do not support App-Only authentication, so Hot
 Run on the server (or on another computer, then copy `data/credentials.enc` securely to the server using the same `CREDENTIALS_MASTER_KEY`):
 
 ```bash
-set -a && source .env && set +a
-HOTMAIL_CLIENT_ID="<your-hotmail-app-client-id>" \
-CREDENTIALS_FILE_PATH="./data/credentials.enc" \
 node scripts/hotmail-oauth.mjs --credential-key hotmail --email you@hotmail.com
 ```
+
+It reads `CREDENTIALS_MASTER_KEY` and `HOTMAIL_CLIENT_ID` (your app's client ID) from `.env` in the current folder, or from the environment.
 
 Open the printed Microsoft verification URL, enter the device code, sign in as `you@hotmail.com`, and approve permissions. The script refuses to save a token if you sign in with a different account, then writes `./data/credentials.enc` with mode `0600`.
 

@@ -62,7 +62,7 @@ chmod 600 .env config/accounts.json
 sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
 
 # 3. Generate AES-256-GCM master key for encrypted OAuth tokens
-./scripts/generate-master-key.sh
+docker run --rm node:24-bookworm-slim node -p "crypto.randomBytes(32).toString('base64')"
 # -> paste into CREDENTIALS_MASTER_KEY in .env
 
 # 4. Build and run with Docker Compose
@@ -77,8 +77,26 @@ docker compose exec email-mcp-server node dist/cli/admin.js key add triage-bot -
 docker compose exec email-mcp-server node dist/cli/admin.js key list
 
 # 6. Authorize Hotmail (device code flow, stores encrypted refresh token)
-CREDENTIALS_MASTER_KEY="..." HOTMAIL_CLIENT_ID="..." node scripts/hotmail-oauth.mjs --email you@hotmail.com
+docker compose exec -e HOTMAIL_CLIENT_ID="..." email-mcp-server node scripts/hotmail-oauth.mjs --email you@hotmail.com
 ```
+
+### Without Docker (Windows, macOS, Linux)
+
+Needs Node.js 22.13 or newer. These commands work in PowerShell too:
+
+```bash
+npm ci
+npm run build
+cp .env.example .env
+cp config/accounts.example.json config/accounts.json
+# -> replace the example accounts with your own
+npm run generate:key
+# -> paste into CREDENTIALS_MASTER_KEY in .env
+npm run admin -- password set
+npm start
+```
+
+The server, the CLI and the scripts read `.env` from the current folder; variables that are already set win. On Windows, keep the project inside your user folder: file modes such as `600` have no effect there, and only that folder's permissions keep other users of the computer out.
 
 For full step-by-step instructions (including Entra ID app certificates, Exchange Application Access Policy, Tailscale networking, backups, and troubleshooting), see **[`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)**. For the Web UI & CLI API Key Manager, see **[`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)**.
 

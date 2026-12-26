@@ -5,9 +5,12 @@
  * IMAP and the SMTP server worked. Run it inside the container, with a terminal:
  *
  *   docker compose exec email-mcp-server node scripts/imap-password.mjs --account yahoo
+ *
+ * or, without Docker, `node scripts/imap-password.mjs --account yahoo` next to .env.
  */
 import { EncryptedCredentialStore } from '../dist/auth/crypto-store.js';
 import { loadConfig } from '../dist/config.js';
+import { loadEnvFile } from '../dist/env.js';
 import { ImapSession } from '../dist/providers/imap-session.js';
 
 function readHidden(prompt) {
@@ -40,6 +43,7 @@ try {
   const index = process.argv.indexOf('--account');
   const alias = index === -1 ? undefined : process.argv[index + 1];
   if (!alias) throw new Error('Usage: imap-password.mjs --account <alias>');
+  loadEnvFile();
   const config = loadConfig();
   const account = config.accounts.find((a) => a.alias.toLowerCase() === alias.toLowerCase());
   if (account?.provider !== 'imap_password') throw new Error(`accounts.json has no imap_password account '${alias}'.`);

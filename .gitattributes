@@ -1,0 +1,2 @@
+# Scripts and the Docker build need LF, also in a checkout on Windows
+* text=auto eol=lf

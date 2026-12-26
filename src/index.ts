@@ -13,6 +13,7 @@ import { AuditStore } from './db/audit-store.js';
 import { openDatabase } from './db/database.js';
 import { DraftStore } from './db/draft-store.js';
 import { PolicyStore } from './db/policy-store.js';
+import { loadEnvFile } from './env.js';
 import { createHttpApp } from './http/app.js';
 import { GmailProvider } from './providers/gmail-provider.js';
 import { GraphMailProvider } from './providers/graph-provider.js';
@@ -22,6 +23,7 @@ import type { MailProvider } from './providers/mail-provider.js';
 import { MailService } from './services/mail-service.js';
 
 function main() {
+  loadEnvFile();
   const config = loadConfig();
   const db = openDatabase(config.sqliteDbPath);
   const policyStore = new PolicyStore(db);
@@ -194,6 +196,11 @@ function main() {
 
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
+  if (process.platform === 'win32') {
+    // Ctrl+Break, and closing the console window
+    process.on('SIGBREAK', () => shutdown('SIGBREAK'));
+    process.on('SIGHUP', () => shutdown('SIGHUP'));
+  }
 }
 
 main();

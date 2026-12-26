@@ -222,7 +222,7 @@ npm run admin -- audit list --account admin --limit 30
 | `PORT` | `3840` | 服务端口 |
 | `HOST` | 同 `BIND_IP` | 裸机运行时的监听地址；Docker 内由 `docker-compose.yml` 固定为 `0.0.0.0` |
 | `APP_UID` / `APP_GID` | `1000` | 仅 Docker：容器运行用户，须与宿主机 `data/`、`config/`、`certs/` 的所有者一致 |
-| `ENV_FILE_PATH` | *(未设置)* | 若指定（例如 `/app/.env`），修改 Bind IP / Port 时同步更新 `.env` |
+| `ENV_FILE_PATH` | *(未设置)* | 若指定（例如 `/app/.env`），修改 Bind IP / Port 时同步更新 `.env`。不用 Docker 时，服务和 CLI 启动时也从这个文件读取设置，未指定则读当前目录的 `.env`；已有的环境变量优先 |
 
 ---
 

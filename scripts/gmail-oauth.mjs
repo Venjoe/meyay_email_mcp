@@ -8,7 +8,8 @@
  *     | ssh <server> 'cd <deployment> && docker compose exec -T email-mcp-server \
  *         node scripts/gmail-oauth.mjs store --credential-key gmail --email <address>'
  *
- * `store` needs CREDENTIALS_MASTER_KEY, which the container already has.
+ * `store` needs CREDENTIALS_MASTER_KEY, which the container already has. Without Docker it is read
+ * from .env, and on a single computer the pipe goes straight to `node scripts/gmail-oauth.mjs store`.
  */
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -45,8 +46,12 @@ function readClient(file) {
 
 function openBrowser(url) {
   console.error(`Sign in with Google in your browser. If it does not open, visit:\n\n${url}\n`);
-  const command = { darwin: 'open', linux: 'xdg-open' }[process.platform];
-  if (command) spawn(command, [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+  const [command, ...args] = {
+    darwin: ['open'],
+    linux: ['xdg-open'],
+    win32: ['rundll32', 'url.dll,FileProtocolHandler'],
+  }[process.platform] ?? [];
+  if (command) spawn(command, [...args, url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 }
 
 /** Waits for Google's redirect to this computer and returns the authorization code. */
@@ -148,6 +153,7 @@ async function login() {
 }
 
 async function store() {
+  (await import('../dist/env.js')).loadEnvFile();
   const credentialKey = arg('--credential-key', 'gmail');
   const email = arg('--email');
   const masterKey = process.env.CREDENTIALS_MASTER_KEY?.trim();

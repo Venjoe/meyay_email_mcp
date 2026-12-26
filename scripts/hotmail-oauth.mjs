@@ -4,9 +4,7 @@
  * Acquires a delegated refresh token with Microsoft Graph Mail.ReadWrite + Mail.Send scopes
  * and stores it encrypted with AES-256-GCM inside CREDENTIALS_FILE_PATH.
  *
- * Usage:
- *   CREDENTIALS_MASTER_KEY=... \
- *   HOTMAIL_CLIENT_ID=... \
+ * Usage, with CREDENTIALS_MASTER_KEY and HOTMAIL_CLIENT_ID in .env or in the environment:
  *   node scripts/hotmail-oauth.mjs --email <address> [--credential-key hotmail]
  */
 import crypto from 'node:crypto';
@@ -19,6 +17,10 @@ function parseArg(flag, fallback) {
   if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1];
   return fallback;
 }
+
+// Same as src/env.ts
+const envFile = process.env.ENV_FILE_PATH?.trim() || './.env';
+if (process.env.DOCKER_CONTAINER !== 'true' && fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const masterKeyBase64 = process.env.CREDENTIALS_MASTER_KEY?.trim();
 const clientId = process.env.HOTMAIL_CLIENT_ID?.trim();

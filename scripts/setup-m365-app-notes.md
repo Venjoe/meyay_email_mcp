@@ -4,20 +4,20 @@
 
 Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.Send` are assigned in Exchange Online, scoped to the one mailbox, so the app cannot reach any other mailbox in the tenant.
 
-1. On the Docker host, in the deployment directory, as the owner of `certs/` (no `sudo`):
+1. On the computer that runs the server, in the deployment directory, as the owner of `certs/` (no `sudo`). This needs Node.js and OpenSSL:
    ```bash
-   scripts/m365-account.sh cert work > work.crt.pem
+   node scripts/m365-account.mjs cert work > work.crt.pem
    ```
-   The private key stays on the host. Copy only this public certificate to the admin workstation.
+   The private key stays there. Copy only this public certificate to the admin workstation.
 2. On a workstation with PowerShell, the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules, and Azure CLI, signed in as an admin of that tenant:
    ```bash
    az login --tenant <tenantId> --allow-no-subscriptions
    pwsh scripts/provision-m365-app.ps1 -Alias work -Mailbox you@example.com -TenantId <tenantId> -CertPath work.crt.pem
    ```
-3. Back on the Docker host, with the `clientId` printed by step 2:
+3. Back on that computer, with the `clientId` printed by step 2:
    ```bash
-   scripts/m365-account.sh enable work <tenantId> <clientId>
-   docker compose restart
+   node scripts/m365-account.mjs enable work <tenantId> <clientId>
+   docker compose restart   # or restart `npm start`
    ```
 
 Notes:

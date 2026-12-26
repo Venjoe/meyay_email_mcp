@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+
+const script = (name: string) => path.resolve('scripts', name);
+const compiled = (name: string) => path.resolve('dist-test/src', name);
+
+function tempDir(t: TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-run-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
+
+/** The environment without settings of this server, which would hide those of the .env file. */
+function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra };
+  for (const line of fs.readFileSync('.env.example', 'utf8').matchAll(/^(?:# )?([A-Z_]+)=/gm)) {
+    if (!(line[1]! in extra)) delete env[line[1]!];
+  }
+  return env;
+}
+
+test('the CLI reads .env in the working directory, and the real environment wins', (t) => {
+  const dir = tempDir(t);
+  const run = (extra?: Record<string, string>) =>
+    execFileSync(process.execPath, [compiled('cli/admin.js'), 'key', 'list'], { cwd: dir, env: cleanEnv(extra), encoding: 'utf8' });
+  run();
+  assert.equal(fs.existsSync(path.join(dir, 'data/email-mcp.db')), true);
+  fs.writeFileSync(path.join(dir, '.env'), 'SQLITE_DB_PATH=./from-file.db\n');
+  run();
+  assert.equal(fs.existsSync(path.join(dir, 'from-file.db')), true);
+  run({ SQLITE_DB_PATH: './from-env.db' });
+  assert.equal(fs.existsSync(path.join(dir, 'from-env.db')), true);
+});
+
+test('the server starts from a folder with .env and stops cleanly', async (t) => {
+  const dir = tempDir(t);
+  const probe = net.createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address() as net.AddressInfo;
+  await new Promise((resolve) => probe.close(resolve));
+  fs.mkdirSync(path.join(dir, 'config'));
+  fs.writeFileSync(path.join(dir, 'config/accounts.json'), '{"accounts":[]}');
+  fs.writeFileSync(path.join(dir, '.env'), `PORT=${port}\n`);
+
+  const child = spawn(process.execPath, [compiled('index.js')], { cwd: dir, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => child.kill('SIGKILL'));
+  let output = '';
+  child.stderr.on('data', (chunk) => (output += String(chunk)));
+  const exited = once(child, 'exit');
+  const started = new Promise<void>((resolve) => {
+    child.stdout.on('data', (chunk) => {
+      output += String(chunk);
+      if (output.includes('server_started')) resolve();
+    });
+  });
+  await Promise.race([started, exited]);
+  assert.match(output, /server_started/);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/health`, { headers: { connection: 'close' } })).status, 200);
+  child.kill('SIGTERM');
+  const [code] = await exited;
+  // Windows has no signals: there, kill() ends the process at once
+  if (process.platform !== 'win32') assert.equal(code, 0, output);
+});
+
+test('generate-master-key.mjs prints a 32-byte key', () => {
+  const key = execFileSync(process.execPath, [script('generate-master-key.mjs')], { encoding: 'utf8' });
+  assert.match(key, /^[A-Za-z0-9+/]{43}=\r?\n$/);
+});
+
+const noOpenssl = spawnSync('openssl', ['version']).status !== 0;
+
+test('m365-account.mjs creates a certificate and enables the account', { skip: noOpenssl }, (t) => {
+  const dir = tempDir(t);
+  const accountsPath = path.join(dir, 'config/accounts.json');
+  fs.mkdirSync(path.join(dir, 'config'));
+  fs.mkdirSync(path.join(dir, 'certs'));
+  const other = { alias: 'gmail', provider: 'gmail_oauth', displayName: 'Größe' };
+  const original = JSON.stringify({ accounts: [{ alias: 'work', provider: 'graph_app_cert', enabled: false }, other] });
+  fs.writeFileSync(accountsPath, original);
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [script('m365-account.mjs'), ...args], { cwd: dir, encoding: 'utf8' });
+  const [tenant, client] = ['11111111-2222-3333-4444-555555555555', 'AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee'];
+
+  assert.match(run('enable', 'work', tenant, client).stderr, /run 'cert work' first/);
+  const created = run('cert', 'work');
+  assert.equal(created.status, 0, created.stderr);
+  const certificate = new X509Certificate(created.stdout);
+  assert.equal(certificate.subject, 'CN=email-mcp-server-work');
+  assert.doesNotMatch(created.stdout, /PRIVATE/);
+  assert.equal(run('cert', 'work').stdout, created.stdout);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(path.join(dir, 'certs/work.key.pem')).mode & 0o077, 0);
+  }
+
+  for (const args of [['work', 'x', client], ['gmail', tenant, client], ['../work', tenant, client], ['work', tenant]]) {
+    assert.notEqual(run('enable', ...args).status, 0, args.join(' '));
+  }
+  assert.equal(fs.readFileSync(accountsPath, 'utf8'), original);
+  assert.equal(fs.readdirSync(path.join(dir, 'config')).length, 1);
+
+  const enabled = run('enable', 'work', tenant, client);
+  assert.equal(enabled.status, 0, enabled.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(accountsPath, 'utf8')).accounts, [
+    {
+      alias: 'work', provider: 'graph_app_cert', enabled: true, tenantId: tenant, clientId: client.toLowerCase(),
+      certThumbprint: certificate.fingerprint.replaceAll(':', ''), privateKeyPath: './certs/work.key.pem',
+    },
+    other,
+  ]);
+  const backup = fs.readdirSync(path.join(dir, 'config')).find((name) => name.startsWith('accounts.json.bak-'));
+  assert.equal(fs.readFileSync(path.join(dir, 'config', backup!), 'utf8'), original);
+
+  // A certificate that does not belong to the key could never sign in
+  assert.equal(run('cert', 'other').status, 0);
+  fs.copyFileSync(path.join(dir, 'certs/other.crt.pem'), path.join(dir, 'certs/work.crt.pem'));
+  for (const args of [['cert', 'work'], ['enable', 'work', tenant, client]]) assert.match(run(...args).stderr, /do not match/);
+});

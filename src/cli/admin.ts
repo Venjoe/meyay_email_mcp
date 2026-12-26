@@ -9,6 +9,7 @@ import { ROLE_PRESETS } from '../auth/password.js';
 import { AdminStore } from '../db/admin-store.js';
 import { AuditStore } from '../db/audit-store.js';
 import { openDatabase } from '../db/database.js';
+import { loadEnvFile } from '../env.js';
 import { ALL_PERMISSION_SCOPES, type PermissionScope } from '../types.js';
 
 function getDbPath(): string {
@@ -121,6 +122,7 @@ async function promptPassword(label: string): Promise<string> {
 }
 
 async function main() {
+  loadEnvFile();
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') {
     printHelp();
