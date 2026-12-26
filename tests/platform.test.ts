@@ -121,6 +121,19 @@ test('without a deployment in the working directory, everything uses the folder 
   // One absolute path does not make the current folder a deployment, nor does a folder named .env
   const elsewhereStore = { CREDENTIALS_FILE_PATH: path.join(home, 'data/credentials.enc') };
   assert.equal(run(cli, ['password', 'status'], elsewhereStore).status, 0);
+  const elsewhereDb = path.join(user, 'other.db');
+  assert.equal(run(cli, ['password', 'status'], { SQLITE_DB_PATH: elsewhereDb }).status, 0);
+  assert.equal(fs.existsSync(elsewhereDb), true);
+  if (process.platform !== 'win32') {
+    // A password manager writes the settings to a pipe once
+    const piped = tempDir(t);
+    execFileSync('mkfifo', [path.join(piped, '.env')]);
+    for (const [file, args] of [[cli, 'key list'], [script('hotmail-oauth.mjs'), '']] as const) {
+      const once = spawnSync('sh', ['-c', `(printf 'SQLITE_DB_PATH=./piped.db\n' > .env) & exec "$0" "$1" ${args}`, process.execPath, file], { cwd: piped, env, encoding: 'utf8', timeout: 10_000 });
+      assert.equal(once.signal, null, file);
+    }
+    assert.equal(fs.existsSync(path.join(piped, 'piped.db')), true);
+  }
   fs.rmSync(path.join(elsewhere, '.env'));
   fs.mkdirSync(path.join(elsewhere, '.env'));
   assert.equal(run(cli, ['key', 'list']).status, 0);
@@ -132,6 +145,10 @@ test('without a deployment in the working directory, everything uses the folder 
   assert.equal(redirected.status, 1);
   assert.match(redirected.output, /ENV_FILE_PATH/);
   assert.equal(fs.existsSync(path.join(user, 'other')), false);
+
+  const virtualEnv = path.join(user, 'project');
+  fs.mkdirSync(path.join(virtualEnv, '.env'), { recursive: true });
+  assert.match(run(cli, ['init'], { EMAIL_MCP_HOME: virtualEnv }).output, /is a folder/);
 
   // A folder of choice. A lost .env must not be replaced: its key is the only one that opens the credentials.
   const chosen = path.join(user, 'chosen');
@@ -147,7 +164,10 @@ test('without a deployment in the working directory, everything uses the folder 
 });
 
 test('files that other users of the computer can read are reported', (t) => {
-  const dir = tempDir(t);
+  // The temporary folder of macOS is closed to others
+  const dir = fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'emcp-run-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  if (process.platform !== 'win32') fs.chmodSync(dir, 0o755);
   fs.writeFileSync(path.join(dir, '.env'), '', { mode: 0o600 });
   assert.deepEqual(findExposedFiles(dir), []);
   const allow = (name: string, windowsRight: string, mode: number) => {
@@ -159,13 +179,32 @@ test('files that other users of the computer can read are reported', (t) => {
   allow('.env', 'R', 0o644);
   assert.deepEqual(findExposedFiles(dir), ['.env']);
 
-  // Files that the settings name are checked too, unless their folder already is
+  // Files that the settings name are checked too
   fs.writeFileSync(path.join(dir, 'my.env'), '', { mode: 0o600 });
   fs.mkdirSync(path.join(dir, 'data'), { mode: 0o700 });
   fs.writeFileSync(path.join(dir, 'data/credentials.enc'), '');
   allow('my.env', 'R', 0o644);
   allow('data/credentials.enc', 'R', 0o644);
-  assert.deepEqual(findExposedFiles(dir, ['./my.env', './data/credentials.enc', 'missing']), ['.env', './my.env']);
+  const others = ['./my.env', './data/credentials.enc', 'missing'];
+  const inData = path.join('data', 'credentials.enc');
+  // On Windows a closed folder does not protect the files in it
+  assert.deepEqual(findExposedFiles(dir, others), process.platform === 'win32' ? ['.env', 'my.env', inData] : ['.env', 'my.env']);
+  if (process.platform !== 'win32') {
+    fs.chmodSync(path.join(dir, 'data'), 0o711);
+    assert.deepEqual(findExposedFiles(dir, others), ['.env', 'my.env', inData]);
+    fs.chmodSync(dir, 0o700);
+    assert.deepEqual(findExposedFiles(dir, others), []);
+  } else {
+    // A program in the working directory must not take the place of the system's
+    const cwd = process.cwd();
+    fs.copyFileSync(path.join(process.env.SystemRoot!, 'System32', 'whoami.exe'), path.join(dir, 'icacls.exe'));
+    process.chdir(dir);
+    try {
+      assert.deepEqual(findExposedFiles(dir), ['.env']);
+    } finally {
+      process.chdir(cwd);
+    }
+  }
 
   // Without a temporary folder nothing can be found out on Windows, which must not stop the server
   const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };

@@ -6,10 +6,9 @@ import path from 'node:path';
 import { readEnvText } from './env.js';
 
 const FOLDER = 'email-mcp-server';
-/** Set in the environment, these name the parts of a deployment that belongs to the working directory. */
-const DEPLOYMENT_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'SQLITE_DB_PATH'];
+const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
 /** Settings that tell a .env file of this server from one of another project. */
-const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH)\s*=/im;
+const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH|HOTMAIL_CLIENT_ID)\s*=/im;
 
 /** Some projects have a folder named .env. A named pipe, as password managers provide it, does count. */
 export function isFile(file: string): boolean {
@@ -19,6 +18,8 @@ export function isFile(file: string): boolean {
 function isDeployment(dir: string): boolean {
   if (['config/accounts.json', 'data/email-mcp.db'].some((file) => fs.existsSync(path.join(dir, file)))) return true;
   const envFile = path.join(dir, '.env');
+  // What is read from a pipe is gone, so the content is left for the one who loads the settings
+  if (fs.statSync(envFile, { throwIfNoEntry: false })?.isFIFO()) return true;
   return isFile(envFile) && OWN_SETTING.test(readEnvText(envFile));
 }
 
@@ -32,14 +33,17 @@ function defaultHome(): string {
 
 /**
  * The folder with .env, config/, data/ and certs/: EMAIL_MCP_HOME, or the working directory if it holds
- * a deployment or the environment says where the files are, or else the user's folder for application data.
+ * a deployment or the environment has paths relative to it, or else the user's folder for application data.
  * scripts/load-env.mjs follows the same rules.
  */
 export function resolveHome(): string {
   const chosen = process.env.EMAIL_MCP_HOME?.trim();
   if (chosen) return path.resolve(chosen);
-  if (DEPLOYMENT_SETTINGS.some((name) => process.env[name]?.trim()) || isDeployment(process.cwd())) return process.cwd();
-  return defaultHome();
+  const paths = PATH_SETTINGS.map((name) => process.env[name]?.trim()).filter((value) => value);
+  if (paths.some((value) => !path.isAbsolute(value!)) || isDeployment(process.cwd())) return process.cwd();
+  const home = defaultHome();
+  // The environment alone can describe a whole deployment
+  return paths.length > 0 && !fs.existsSync(home) ? process.cwd() : home;
 }
 
 /** Makes the home folder the working directory, to which all relative paths in the settings refer. */
@@ -57,13 +61,15 @@ export function enterHome(): void {
 /** Creates what is missing in the home folder and returns the folder and the new files. */
 export function initHome(): { home: string; created: string[] } {
   // The new files would not be the ones that the server reads
-  const redirected = [...DEPLOYMENT_SETTINGS, 'CREDENTIALS_FILE_PATH'].filter((name) => process.env[name]?.trim());
+  const redirected = PATH_SETTINGS.filter((name) => process.env[name]?.trim());
   if (redirected.length > 0) {
     throw new Error(`init creates the standard files only. Unset ${redirected.join(', ')}, or create the files yourself.`);
   }
   const home = resolveHome();
   const envFile = path.join(home, '.env');
-  if (!fs.existsSync(envFile) && fs.existsSync(path.join(home, 'data/credentials.enc'))) {
+  const hasEnv = fs.existsSync(envFile);
+  if (hasEnv && !isFile(envFile)) throw new Error(`${envFile} is a folder. Choose another place with EMAIL_MCP_HOME.`);
+  if (!hasEnv && fs.existsSync(path.join(home, 'data/credentials.enc'))) {
     throw new Error(
       `${home} has stored credentials but no .env. Restore .env with the CREDENTIALS_MASTER_KEY that encrypted them, ` +
         'or remove data/credentials.enc to sign in to all mailboxes again.'
@@ -80,6 +86,8 @@ export function initHome(): { home: string; created: string[] } {
   };
   const created = Object.entries(files).filter(([name, content]) => {
     if (fs.existsSync(path.join(home, name))) return false;
+    // An existing .env can name another accounts file
+    if (name !== '.env' && hasEnv && /^\s*(export\s+)?ACCOUNTS_CONFIG_PATH\s*=/im.test(readEnvText(envFile))) return false;
     fs.writeFileSync(path.join(home, name), content, { mode: 0o600, flag: 'wx' });
     return true;
   });
@@ -100,11 +108,22 @@ function windowsOthersMayRead(file: string): boolean {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-acl-'));
   try {
     const list = path.join(dir, 'acl');
-    const { status } = spawnSync('icacls', [file, '/save', list, '/q'], { stdio: 'ignore', windowsHide: true });
+    // By its full path: Windows looks for programs in the working directory first, where others may be able to write
+    const icacls = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe');
+    const { status } = spawnSync(icacls, [file, '/save', list, '/q'], { stdio: 'ignore', windowsHide: true });
     return status === 0 && [...fs.readFileSync(list, 'utf16le').matchAll(OTHERS_ALLOWED)].some(([, rights]) => includesRead(rights!));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** Someone else needs the read permission, and the execute permission of all folders on the way. */
+function posixOthersMayRead(file: string): boolean {
+  const { root } = path.parse(file);
+  const folders: number[] = [];
+  for (let dir = path.dirname(file); dir !== root; dir = path.dirname(dir)) folders.push(fs.statSync(dir).mode);
+  const { mode } = fs.statSync(file);
+  return (mode & 0o044) !== 0 && folders.every((folder) => (folder & 0o011) !== 0);
 }
 
 /**
@@ -112,14 +131,11 @@ function windowsOthersMayRead(file: string): boolean {
  * can open. Failing to find out is not an error: this only serves a warning.
  */
 export function findExposedFiles(home: string, others: string[] = []): string[] {
-  const folders = ['data', 'certs'];
-  // The check of the folder covers what is in it
-  const outside = others.filter((file) => !folders.includes(path.relative(home, path.resolve(home, file)).split(path.sep)[0]!));
-  return [...new Set(['.env', ...folders, ...outside])].filter((name) => {
-    const file = path.resolve(home, name);
+  const names = ['.env', 'data', 'certs', ...others.map((file) => path.relative(home, path.resolve(home, file)))];
+  return [...new Set(names)].filter((name) => {
     try {
-      if (!fs.existsSync(file)) return false;
-      return process.platform === 'win32' ? windowsOthersMayRead(file) : (fs.statSync(file).mode & 0o044) !== 0;
+      const file = fs.realpathSync.native(path.resolve(home, name));
+      return process.platform === 'win32' ? windowsOthersMayRead(file) : posixOthersMayRead(file);
     } catch {
       return false;
     }

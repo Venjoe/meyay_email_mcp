@@ -140,7 +140,9 @@ async function main() {
     console.log(`Folder: ${home}\nCreated: ${created.join(', ') || 'nothing, all files exist'}`);
     const exposed = findExposedFiles(home);
     if (exposed.length > 0) console.warn(`Warning: other users of this computer can read ${exposed.join(', ')}.`);
-    console.log('Next: add your accounts to config/accounts.json there, then run `password set`.');
+    if (created.includes('config/accounts.json')) {
+      console.log('Next: add your accounts to config/accounts.json there, then run `password set`.');
+    }
     return;
   }
   loadEnvFile();

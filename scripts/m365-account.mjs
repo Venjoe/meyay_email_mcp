@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Run on the computer that runs the server, in the directory that holds config/ and .env.
+ * Run on the computer that runs the server, in the directory that holds config/ and .env
+ * or, without Docker, anywhere.
  *
  *   node scripts/m365-account.mjs cert   <alias>
  *       Create certs/<alias>.key.pem and certs/<alias>.crt.pem if missing (needs openssl), then
@@ -11,6 +12,8 @@
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import './load-env.mjs';
 
 const ACCOUNTS = process.env.ACCOUNTS_CONFIG_PATH?.trim() || './config/accounts.json';
@@ -27,8 +30,9 @@ function createPair(alias, keyPath, crtPath) {
   const result = spawnSync(
     'openssl',
     ['req', '-x509', '-newkey', 'rsa:3072', '-sha256', '-nodes', '-days', process.env.CERT_DAYS || '730',
-      '-subj', `/CN=email-mcp-server-${alias}`, '-keyout', keyPath, '-out', crtPath],
-    { encoding: 'utf8' }
+      '-subj', `/CN=email-mcp-server-${alias}`, '-keyout', path.resolve(keyPath), '-out', path.resolve(crtPath)],
+    // Windows looks for programs in the working directory first, where others may be able to write
+    { encoding: 'utf8', cwd: os.homedir() }
   );
   if (result.status === 0) return;
   // Neither file existed before, so removing both leaves nothing half-made for the next run
