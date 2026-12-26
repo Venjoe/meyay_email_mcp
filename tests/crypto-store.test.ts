@@ -98,14 +98,14 @@ test('hotmail-oauth.mjs waits for a refresh in the running server', async (t) =>
       : { mail: 'owner@hotmail.example' });`;
   const child = spawn(
     process.execPath,
-    ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, 'scripts/hotmail-oauth.mjs', '--email', 'owner@hotmail.example'],
-    { env: { CREDENTIALS_MASTER_KEY: key, HOTMAIL_CLIENT_ID: 'c', CREDENTIALS_FILE_PATH: filePath }, stdio: ['ignore', 'pipe', 'pipe'] }
+    ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, path.resolve('scripts/hotmail-oauth.mjs'), '--email', 'owner@hotmail.example'],
+    { cwd: dir, env: { CREDENTIALS_MASTER_KEY: key, HOTMAIL_CLIENT_ID: 'c', CREDENTIALS_FILE_PATH: filePath }, stdio: ['ignore', 'pipe', 'pipe'] }
   );
   let errors = '';
   child.stderr.on('data', (chunk) => (errors += String(chunk)));
   const exited = once(child, 'exit');
   await server.update('gmail', async () => {
-    await once(child.stdout, 'data');
+    await Promise.race([once(child.stdout, 'data'), exited]);
     await Promise.race([exited, sleep(1000)]);
     return { next: { refreshToken: 'rotated', updatedAt: '' }, result: null };
   });

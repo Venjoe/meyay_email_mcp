@@ -59,6 +59,10 @@ test('the CLI reads .env in the working directory, and the real environment wins
     fs.writeFileSync(path.join(dir, '.env'), 'env_file_path=./other.env\n');
     assert.throws(() => run(), /ENV_FILE_PATH/);
   }
+  // A path in the container, which Docker Compose passes in from the same file
+  fs.writeFileSync(path.join(dir, '.env'), 'ENV_FILE_PATH=/app/.env\n');
+  run();
+  assert.match(spawnSync(process.execPath, [script('hotmail-oauth.mjs')], { cwd: dir, env: cleanEnv(), encoding: 'utf8' }).stderr, /--email/);
   // The same file by another name: these systems ignore case
   const ignoresCase = fs.existsSync(path.join(dir, '.ENV'));
   fs.writeFileSync(path.join(dir, '.env'), `ENV_FILE_PATH=${ignoresCase ? '.ENV' : '.env'}\n`);

@@ -12,7 +12,7 @@ if (process.env.DOCKER_CONTAINER !== 'true') {
       process.env[name] ??= value;
     }
     const named = process.env.ENV_FILE_PATH?.trim();
-    if (named && !(fs.existsSync(named) && fs.realpathSync.native(named) === fs.realpathSync.native(file))) {
+    if (named && named !== file && fs.existsSync(named) && fs.realpathSync.native(named) !== fs.realpathSync.native(file)) {
       console.error(`Error: ${file} sets ENV_FILE_PATH to ${named}, which would not be read. Set ENV_FILE_PATH in the environment instead.`);
       process.exit(1);
     }

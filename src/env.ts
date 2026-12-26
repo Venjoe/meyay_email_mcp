@@ -20,9 +20,10 @@ export function loadEnvFile(): void {
   // Without a configured file the defaults could mean another database, so that must not pass unnoticed
   if (!configured && !fs.existsSync(file)) return;
   for (const [name, value] of Object.entries(parseEnv(readEnvText(file)))) process.env[name] ??= value;
-  // Changes are saved to ENV_FILE_PATH, so it must not name another file than the one just read
+  // Changes are saved to ENV_FILE_PATH, so it must not name another file than the one just read.
+  // One that does not exist is harmless, such as /app/.env outside the container
   const named = process.env.ENV_FILE_PATH?.trim();
-  if (named && !(fs.existsSync(named) && fs.realpathSync.native(named) === fs.realpathSync.native(file))) {
+  if (named && named !== file && fs.existsSync(named) && fs.realpathSync.native(named) !== fs.realpathSync.native(file)) {
     throw new Error(`${file} sets ENV_FILE_PATH to ${named}, which would not be read. Set ENV_FILE_PATH in the environment instead.`);
   }
 }
