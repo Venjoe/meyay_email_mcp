@@ -113,6 +113,10 @@ export class CursorCodec<T extends object> {
   }
 }
 
+export function messageNotFound(): AppError {
+  return new AppError('MESSAGE_NOT_FOUND', 'The message does not exist, or it was moved and now has another ID.', 404);
+}
+
 export function sendResultUnknown(): AppError {
   return new AppError(
     'SEND_RESULT_UNKNOWN',

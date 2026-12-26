@@ -241,4 +241,5 @@ npm run admin -- audit list --account admin --limit 30
 - **邮件工具返回 `GMAIL_API_ERROR`**：用 `docker compose logs email-mcp-server | grep gmail_request_failed` 查看原因，其余规则与下面的 Graph 相同。Gmail 的授权与配置见 `scripts/setup-gmail-notes.md`。
 - **邮件工具返回 `IMAP_ERROR`、`SMTP_ERROR` 或 `MAIL_AUTH_FAILED`**：用 `docker compose logs email-mcp-server | grep -E 'imap_request_failed|smtp_send_failed'` 查看原因（日志只含错误码）。密码录入与配置见 `scripts/setup-imap-notes.md`。
 - **发送返回 `SEND_RESULT_UNKNOWN`**：邮件可能已经发出。先查看“已发送”文件夹，不要直接重发；在修改草稿或重启服务器之前，再次发送相同内容会被拒绝（`SEND_BLOCKED`），且不计入每日限额。
+- **邮件工具返回 `MESSAGE_NOT_FOUND`**（Microsoft 与 IMAP 账号）：邮件已不存在，或移动后换了 ID。重新列出邮件，使用新的 ID。
 - **邮件工具返回 `GRAPH_API_ERROR`**：用 `docker compose logs email-mcp-server | grep graph_request_failed` 查看状态码、Graph 错误码和 `requestId`（日志不含邮箱地址、邮件 ID、搜索词或正文）。读取请求遇到网络错误或 `429/500/502/503/504` 时最多尝试 3 次；`Retry-After` 超过 5 秒则直接返回错误。写操作和发送从不自动重试，以免重复执行。每个邮箱最多同时发出 4 个请求（微软的上限），其余排队；若仍见 `ApplicationThrottled`，检查是否有其他程序共用同一个应用。

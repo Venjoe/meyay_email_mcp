@@ -444,3 +444,31 @@ test('a draft shows where replies go, and that is part of the hash', async (t) =
   replyTo = [{ emailAddress: { address: 'other@X.test' } }];
   assert.equal((await makeProvider().getDraft('d')).contentSha256, redirected.contentSha256);
 });
+
+test('a message that is gone is reported as on IMAP accounts, other 404 errors are not', async (t) => {
+  const logs = captureLogs(t);
+  let code = 'ErrorItemNotFound';
+  stubGraph(t, () => Response.json({ error: { code, message: 'gone' } }, { status: 404 }));
+  const provider = makeProvider();
+  const calls = [
+    () => provider.getMessage('m', {}),
+    () => provider.updateMessage('m', { isRead: true }),
+    () => provider.moveMessage('m', 'archive'),
+    () => provider.createReplyDraft({ messageId: 'm', comment: 'x' }, false),
+    () => provider.createForwardDraft({ messageId: 'm', to: ['a@x.test'] }, false),
+    () => provider.getDraft('m'),
+    () => provider.deleteDraft('m'),
+    () => provider.sendDraft('m'),
+  ];
+  for (const call of calls) {
+    await assert.rejects(call, (err: { code?: string; statusCode?: number }) => {
+      assert.deepEqual([err.code, err.statusCode], ['MESSAGE_NOT_FOUND', 404], String(call));
+      return true;
+    });
+  }
+  assert.ok(logs.length >= calls.length);
+  // The attachment may be what is missing
+  await assert.rejects(() => provider.getAttachment('m', 'a', 100), hasCode('GRAPH_API_ERROR'));
+  code = 'MailboxNotEnabledForRESTAPI';
+  await assert.rejects(() => provider.getDraft('m'), hasCode('GRAPH_API_ERROR'));
+});

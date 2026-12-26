@@ -49,7 +49,7 @@ import {
   type MailPart,
   type OutgoingFile,
 } from './mime.js';
-import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, stripHtmlToText } from './shared.js';
+import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, messageNotFound, normalizeTimestamp, stripHtmlToText } from './shared.js';
 
 const DAY_MS = 86_400_000;
 /** Newsletters often start with several KB of styles. */
@@ -107,10 +107,6 @@ interface ListCursor {
   sinceMs?: number;
   beforeMs?: number;
   hasAttachments?: true;
-}
-
-function notFound(): AppError {
-  return new AppError('MESSAGE_NOT_FOUND', 'The message does not exist, or it was moved and now has another ID.', 404);
 }
 
 function refused(action: string): AppError {
@@ -278,13 +274,13 @@ export class ImapProvider implements MailProvider {
 
   private async fetchMessage(client: ImapClient, ref: MessageRef, allHeaders = true): Promise<FetchMessageObject> {
     // A new UIDVALIDITY means the server renumbered the folder, so the UID could be another message
-    if ((await this.open(client, ref.path)) !== ref.uidValidity) throw notFound();
+    if ((await this.open(client, ref.path)) !== ref.uidValidity) throw messageNotFound();
     const [message] = await client.fetchAll(
       String(ref.uid),
       { ...SUMMARY_FIELDS, headers: allHeaders ? true : SUMMARY_HEADERS },
       { uid: true }
     );
-    if (!message) throw notFound();
+    if (!message) throw messageNotFound();
     return message;
   }
 
@@ -293,7 +289,7 @@ export class ImapProvider implements MailProvider {
     const [message] = await client.fetchAll(String(uid), { bodyParts: parts.map((p) => p.partId!) }, { uid: true });
     return parts.map((part) => {
       const raw = message?.bodyParts?.get(part.partId!);
-      if (!raw) throw notFound();
+      if (!raw) throw messageNotFound();
       return decodeTransfer(raw, part.encoding);
     });
   }

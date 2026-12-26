@@ -548,7 +548,10 @@ export class GraphMailProvider implements MailProvider {
     const before = await this.request<{ parentFolderId?: string }>(
       'GET',
       `${this.mailboxPrefix}/messages/${encodeURIComponent(messageId)}?$select=parentFolderId`
-    ).catch(() => ({ parentFolderId: undefined }));
+    ).catch((err: unknown) => {
+      if (err instanceof AppError && err.code === 'MESSAGE_NOT_FOUND') throw err;
+      return { parentFolderId: undefined };
+    });
 
     const moved = await this.request<GraphMessage>(
       'POST',
