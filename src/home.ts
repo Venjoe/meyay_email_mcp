@@ -3,10 +3,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseEnv } from 'node:util';
 import { readEnvText } from './env.js';
 
 const FOLDER = 'email-mcp-server';
-const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
+const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'CLIENTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
 /** Settings that tell a .env file of this server from one of another project. */
 const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH|HOTMAIL_CLIENT_ID)\s*=/im;
 
@@ -31,16 +32,22 @@ function defaultHome(): string {
   return path.join(process.env.XDG_DATA_HOME || path.join(user, '.local', 'share'), FOLDER);
 }
 
+/** Whether a path leads to another place from another folder. On Windows \folder is on the current drive. */
+function dependsOnFolder(value: string): boolean {
+  return !path.isAbsolute(value) || (process.platform === 'win32' && path.parse(value).root.length === 1);
+}
+
 /**
  * The folder with .env, config/, data/ and certs/: EMAIL_MCP_HOME, or the working directory if it holds
- * a deployment or the environment has paths relative to it, or else the user's folder for application data.
+ * a deployment or the environment has ENV_FILE_PATH or a path relative to it, or else the user's folder for application data.
  * scripts/load-env.mjs follows the same rules.
  */
 export function resolveHome(): string {
   const chosen = process.env.EMAIL_MCP_HOME?.trim();
   if (chosen) return path.resolve(chosen);
-  const paths = PATH_SETTINGS.map((name) => process.env[name]?.trim()).filter((value) => value);
-  if (paths.some((value) => !path.isAbsolute(value!)) || isDeployment(process.cwd())) return process.cwd();
+  const paths = PATH_SETTINGS.map((name) => process.env[name]?.trim() ?? '').filter((value) => value);
+  // The file that ENV_FILE_PATH names can have relative paths, which have always started at the working directory
+  if (process.env.ENV_FILE_PATH?.trim() || paths.some(dependsOnFolder) || isDeployment(process.cwd())) return process.cwd();
   const home = defaultHome();
   // The environment alone can describe a whole deployment
   return paths.length > 0 && !fs.existsSync(home) ? process.cwd() : home;
@@ -76,6 +83,9 @@ export function initHome(): { home: string; created: string[] } {
     );
   }
   for (const dir of ['config', 'data', 'certs']) fs.mkdirSync(path.join(home, dir), { recursive: true, mode: 0o700 });
+  // A pipe gives its content only once, to the server
+  const readable = hasEnv && fs.statSync(envFile).isFile();
+  const accounts = readable ? parseEnv(readEnvText(envFile)).ACCOUNTS_CONFIG_PATH?.trim() : undefined;
   const files = {
     '.env':
       '# See .env.example for all settings. Relative paths start at this folder.\n' +
@@ -87,7 +97,7 @@ export function initHome(): { home: string; created: string[] } {
   const created = Object.entries(files).filter(([name, content]) => {
     if (fs.existsSync(path.join(home, name))) return false;
     // An existing .env can name another accounts file
-    if (name !== '.env' && hasEnv && /^\s*(export\s+)?ACCOUNTS_CONFIG_PATH\s*=/im.test(readEnvText(envFile))) return false;
+    if (name === 'config/accounts.json' && accounts && path.resolve(home, accounts) !== path.join(home, name)) return false;
     fs.writeFileSync(path.join(home, name), content, { mode: 0o600, flag: 'wx' });
     return true;
   });

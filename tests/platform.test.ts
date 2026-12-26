@@ -124,7 +124,23 @@ test('without a deployment in the working directory, everything uses the folder 
   const elsewhereDb = path.join(user, 'other.db');
   assert.equal(run(cli, ['password', 'status'], { SQLITE_DB_PATH: elsewhereDb }).status, 0);
   assert.equal(fs.existsSync(elsewhereDb), true);
+  // Relative paths in a file that is named explicitly start where the command was run
+  const launch = tempDir(t);
+  fs.writeFileSync(path.join(user, 'named.env'), 'SQLITE_DB_PATH=./state.db\n');
+  const named = spawnSync(process.execPath, [cli, 'key', 'list'], { cwd: launch, env: { ...env, ENV_FILE_PATH: path.join(user, 'named.env') }, encoding: 'utf8' });
+  assert.equal(named.status, 0, named.stderr);
+  assert.equal(fs.existsSync(path.join(launch, 'state.db')), true);
+  for (const [setting, expected] of [['', true], ['./config/accounts.json', true], ['./mine.json', false]] as const) {
+    const existing = tempDir(t);
+    fs.writeFileSync(path.join(existing, '.env'), `ACCOUNTS_CONFIG_PATH=${setting}\n`);
+    assert.equal(run(cli, ['init'], { EMAIL_MCP_HOME: existing }).status, 0);
+    assert.equal(fs.existsSync(path.join(existing, 'config/accounts.json')), expected, setting);
+  }
   if (process.platform !== 'win32') {
+    const unread = tempDir(t);
+    execFileSync('mkfifo', [path.join(unread, '.env')]);
+    const init = spawnSync(process.execPath, [cli, 'init'], { cwd: elsewhere, env: { ...env, EMAIL_MCP_HOME: unread }, timeout: 10_000 });
+    assert.equal(init.status, 0);
     // A password manager writes the settings to a pipe once
     const piped = tempDir(t);
     execFileSync('mkfifo', [path.join(piped, '.env')]);

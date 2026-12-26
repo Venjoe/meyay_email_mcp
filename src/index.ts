@@ -26,6 +26,7 @@ import { MailService } from './services/mail-service.js';
 function main() {
   loadEnvFile();
   const config = loadConfig();
+  const db = openDatabase(config.sqliteDbPath);
   const secretFiles = [
     config.envFilePath,
     config.credentialsFilePath,
@@ -44,7 +45,6 @@ function main() {
       })
     );
   }
-  const db = openDatabase(config.sqliteDbPath);
   const policyStore = new PolicyStore(db);
   const auditStore = new AuditStore(db);
   const draftStore = new DraftStore(db);

@@ -107,7 +107,7 @@ npm start
 
 The server, the CLI and the scripts find this folder from anywhere. If the current folder already holds a deployment (`config/accounts.json`, `data/email-mcp.db`, or a `.env` of this server), they use that one instead. To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
 
-The folder holds the keys to your mailboxes. The server warns at startup (`files_readable_by_others`) if other users of the computer can read it, which on Windows is common outside your user folder, for example on a second drive.
+The folder holds the keys to your mailboxes. The server warns at startup (`files_readable_by_others`) if other users of the computer can read it, which on Windows is common outside your user folder, for example on a second drive. Rights given to single accounts through access lists are not detected.
 
 For full step-by-step instructions (including Entra ID app certificates, Exchange Application Access Policy, Tailscale networking, backups, and troubleshooting), see **[`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)**. For the Web UI & CLI API Key Manager, see **[`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)**.
 

@@ -4,8 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 
-const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
+const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'CLIENTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
 const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH|HOTMAIL_CLIENT_ID)\s*=/im;
+
+const dependsOnFolder = (value) =>
+  !path.isAbsolute(value) || (process.platform === 'win32' && path.parse(value).root.length === 1);
 
 const isFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() === false;
 
@@ -19,7 +22,8 @@ function resolveHome() {
   const chosen = process.env.EMAIL_MCP_HOME?.trim();
   if (chosen) return path.resolve(chosen);
   if (
-    PATH_SETTINGS.some((name) => process.env[name]?.trim() && !path.isAbsolute(process.env[name].trim())) ||
+    process.env.ENV_FILE_PATH?.trim() ||
+    PATH_SETTINGS.some((name) => process.env[name]?.trim() && dependsOnFolder(process.env[name].trim())) ||
     fs.existsSync('config/accounts.json') ||
     fs.existsSync('data/email-mcp.db') ||
     // Reading a pipe here would leave nothing to load
