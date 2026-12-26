@@ -53,7 +53,7 @@ npm test
 # 2. Prepare configuration & secrets (never committed to git)
 cp .env.example .env
 cp config/accounts.example.json config/accounts.json
-# -> replace the example accounts with your own
+# Replace the example accounts with your own
 # (config/clients.json is optional and not needed when creating keys via Web/CLI)
 mkdir -p certs data
 chmod 700 certs data
@@ -63,7 +63,7 @@ sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
 
 # 3. Generate AES-256-GCM master key for encrypted OAuth tokens
 docker run --rm node:24-bookworm-slim node -p "crypto.randomBytes(32).toString('base64')"
-# -> paste into CREDENTIALS_MASTER_KEY in .env
+# Paste it into CREDENTIALS_MASTER_KEY in .env
 
 # 4. Build and run with Docker Compose
 docker compose up -d --build
@@ -89,15 +89,17 @@ npm ci
 npm run build
 cp .env.example .env
 cp config/accounts.example.json config/accounts.json
-chmod 600 .env config/accounts.json   # not on Windows
-# -> replace the example accounts with your own
 npm run generate:key
-# -> paste into CREDENTIALS_MASTER_KEY in .env
+```
+
+On Linux and macOS, keep the two new files private with `chmod 600 .env config/accounts.json`. Paste the printed key into `CREDENTIALS_MASTER_KEY` in `.env`, and replace the example accounts in `config/accounts.json` with your own. Then:
+
+```bash
 npm run admin -- password set
 npm start
 ```
 
-The server, the CLI and the scripts read `.env` from the current folder; variables that are already set win. On Windows, keep the project inside your user folder: file modes such as `600` have no effect there, and only that folder's permissions keep other users of the computer out.
+The server, the CLI and the scripts read `.env` from the current folder, or the file that `ENV_FILE_PATH` names; variables that are already set win. On Windows, keep the project inside your user folder: file modes such as `600` have no effect there, and only that folder's permissions keep other users of the computer out.
 
 For full step-by-step instructions (including Entra ID app certificates, Exchange Application Access Policy, Tailscale networking, backups, and troubleshooting), see **[`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)**. For the Web UI & CLI API Key Manager, see **[`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)**.
 

@@ -12,12 +12,17 @@ const children = [[...tsc, '--watch', '--preserveWatchOutput'], ['--watch', 'dis
 let stopping = false;
 const stop = () => {
   stopping = true;
-  children.forEach((child) => child.kill());
+  for (const child of children) {
+    // Windows would end only the watcher and leave the server it started running
+    if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
+    else child.kill();
+  }
 };
 for (const child of children) {
   child.on('exit', (code) => {
     // Neither ends by itself, so this is a failure even with code 0
-    if (!stopping) process.exitCode = code || 1;
+    if (stopping) return;
+    process.exitCode = code || 1;
     stop();
   });
 }

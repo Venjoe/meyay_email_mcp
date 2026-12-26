@@ -11,16 +11,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import './load-env.mjs';
 
 function parseArg(flag, fallback) {
   const idx = process.argv.indexOf(flag);
   if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1];
   return fallback;
 }
-
-// Same as src/env.ts
-const envFile = process.env.ENV_FILE_PATH?.trim() || './.env';
-if (process.env.DOCKER_CONTAINER !== 'true' && fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const masterKeyBase64 = process.env.CREDENTIALS_MASTER_KEY?.trim();
 const clientId = process.env.HOTMAIL_CLIENT_ID?.trim();

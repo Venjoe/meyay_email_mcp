@@ -1,23 +1,24 @@
 #!/usr/bin/env node
 /**
- * Run on the computer that runs the server, in the directory that holds config/ and certs/.
+ * Run on the computer that runs the server, in the directory that holds config/ and .env.
  *
  *   node scripts/m365-account.mjs cert   <alias>
  *       Create certs/<alias>.key.pem and certs/<alias>.crt.pem if missing (needs openssl), then
  *       print the PUBLIC certificate. The private key never leaves this computer.
  *   node scripts/m365-account.mjs enable <alias> <tenantId> <clientId>
- *       Back up config/accounts.json, fill in the IDs and thumbprint, enable the account.
+ *       Back up the accounts file, fill in the IDs and thumbprint, enable the account.
  */
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import './load-env.mjs';
 
-const ACCOUNTS = 'config/accounts.json';
+const ACCOUNTS = process.env.ACCOUNTS_CONFIG_PATH || './config/accounts.json';
 const USAGE = 'Usage: m365-account.mjs cert <alias> | enable <alias> <tenantId> <clientId>';
 
-/** Accepts an ID with or without dashes and returns it in the usual form. */
+/** Accepts an ID with or without dashes or braces and returns it in the usual form. */
 function parseId(id) {
-  const parts = /^([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})$/i.exec(id);
+  const parts = /^\{?([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})\}?$/i.exec(id);
   if (!parts) throw new Error(`Not a tenant or client ID: ${id}`);
   return parts.slice(1).join('-').toLowerCase();
 }
@@ -75,9 +76,10 @@ try {
   if (rawIds.length !== { cert: 0, enable: 2 }[command]) throw new Error(USAGE);
   if (!/^[a-z0-9_-]+$/.test(alias ?? '')) throw new Error(`Invalid alias: ${alias}`);
   const ids = rawIds.map(parseId);
-  if (!fs.existsSync(ACCOUNTS) || !fs.existsSync('certs')) throw new Error('Run this from the deployment directory.');
+  if (!fs.existsSync(ACCOUNTS)) throw new Error(`${ACCOUNTS} not found. Run this from the deployment directory.`);
+  if (command === 'cert') fs.mkdirSync('certs', { recursive: true });
   // Files created by another user (for example through sudo) are unreadable in the container
-  if (process.getuid && fs.statSync('certs').uid !== process.getuid()) {
+  if (process.getuid && fs.existsSync('certs') && fs.statSync('certs').uid !== process.getuid()) {
     throw new Error('Run this as the owner of certs/, without sudo.');
   }
 

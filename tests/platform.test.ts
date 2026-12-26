@@ -37,6 +37,16 @@ test('the CLI reads .env in the working directory, and the real environment wins
   assert.equal(fs.existsSync(path.join(dir, 'from-file.db')), true);
   run({ SQLITE_DB_PATH: './from-env.db' });
   assert.equal(fs.existsSync(path.join(dir, 'from-env.db')), true);
+
+  // As saved by Windows PowerShell and by some editors
+  fs.writeFileSync(path.join(dir, '.env'), '\ufeffSQLITE_DB_PATH=./utf16.db\r\n', 'utf16le');
+  run();
+  assert.equal(fs.existsSync(path.join(dir, 'utf16.db')), true);
+  fs.writeFileSync(path.join(dir, '.env'), '\ufeffSQLITE_DB_PATH=./bom.db\n');
+  run();
+  assert.equal(fs.existsSync(path.join(dir, 'bom.db')), true);
+  // Never fall back to another database than the one that was asked for
+  assert.throws(() => run({ ENV_FILE_PATH: './missing.env' }), /missing\.env/);
 });
 
 test('the server starts from a folder with .env and stops cleanly', async (t) => {
@@ -99,12 +109,11 @@ test('m365-account.mjs creates a certificate and enables the account', { skip: n
   const dir = tempDir(t);
   const accountsPath = path.join(dir, 'config/accounts.json');
   fs.mkdirSync(path.join(dir, 'config'));
-  fs.mkdirSync(path.join(dir, 'certs'));
   const other = { alias: 'gmail', provider: 'gmail_oauth', displayName: 'Größe' };
   const original = JSON.stringify({ accounts: [{ alias: 'work', provider: 'graph_app_cert', enabled: false }, other] });
   fs.writeFileSync(accountsPath, original);
   const run = (...args: string[]) =>
-    spawnSync(process.execPath, [script('m365-account.mjs'), ...args], { cwd: dir, encoding: 'utf8' });
+    spawnSync(process.execPath, [script('m365-account.mjs'), ...args], { cwd: dir, env: cleanEnv(), encoding: 'utf8' });
   const [tenant, client] = ['11111111-2222-3333-4444-555555555555', 'AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee'];
 
   assert.match(run('enable', 'work', tenant, client).stderr, /run 'cert work' first/);
@@ -124,7 +133,7 @@ test('m365-account.mjs creates a certificate and enables the account', { skip: n
   assert.equal(fs.readFileSync(accountsPath, 'utf8'), original);
   assert.equal(fs.readdirSync(path.join(dir, 'config')).length, 1);
 
-  const enabled = run('enable', 'work', tenant.replaceAll('-', ''), client);
+  const enabled = run('enable', 'work', tenant.replaceAll('-', ''), `{${client}}`);
   assert.equal(enabled.status, 0, enabled.stderr);
   assert.deepEqual(JSON.parse(fs.readFileSync(accountsPath, 'utf8')).accounts, [
     {
@@ -140,4 +149,12 @@ test('m365-account.mjs creates a certificate and enables the account', { skip: n
   assert.equal(run('cert', 'other').status, 0);
   fs.copyFileSync(path.join(dir, 'certs/other.crt.pem'), path.join(dir, 'certs/work.crt.pem'));
   for (const args of [['cert', 'work'], ['enable', 'work', tenant, client]]) assert.match(run(...args).stderr, /do not match/);
+
+  // The file that the server reads
+  fs.writeFileSync(path.join(dir, 'custom.json'), original);
+  fs.writeFileSync(path.join(dir, '.env'), 'ACCOUNTS_CONFIG_PATH=./custom.json\n');
+  assert.equal(run('enable', 'other', tenant, client).status, 1);
+  fs.copyFileSync(path.join(dir, 'certs/other.key.pem'), path.join(dir, 'certs/work.key.pem'));
+  assert.equal(run('enable', 'work', tenant, client).status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'custom.json'), 'utf8')).accounts[0].enabled, true);
 });
