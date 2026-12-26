@@ -53,7 +53,15 @@ test('the CLI reads .env in the working directory, and the real environment wins
   fs.writeFileSync(path.join(dir, 'other.env'), 'SQLITE_DB_PATH=./other.db\n');
   fs.writeFileSync(path.join(dir, '.env'), 'ENV_FILE_PATH=./other.env\n');
   assert.throws(() => run(), /ENV_FILE_PATH/);
-  fs.writeFileSync(path.join(dir, '.env'), 'ENV_FILE_PATH=.env\n');
+  const helper = spawnSync(process.execPath, [script('hotmail-oauth.mjs')], { cwd: dir, env: cleanEnv(), encoding: 'utf8' });
+  assert.match(helper.stderr, /ENV_FILE_PATH/);
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(dir, '.env'), 'env_file_path=./other.env\n');
+    assert.throws(() => run(), /ENV_FILE_PATH/);
+  }
+  // The same file by another name: these systems ignore case
+  const ignoresCase = fs.existsSync(path.join(dir, '.ENV'));
+  fs.writeFileSync(path.join(dir, '.env'), `ENV_FILE_PATH=${ignoresCase ? '.ENV' : '.env'}\n`);
   run();
   // Never fall back to another database than the one that was asked for
   assert.throws(() => run({ ENV_FILE_PATH: './missing.env' }), /missing\.env/);

@@ -11,6 +11,8 @@ coverage/
 # With the backups and temporary files that scripts create next to them
 config/accounts.json*
 config/clients.json*
+*.json.bak-*
+*.json.tmp-*
 data/
 certs/
 *.pfx

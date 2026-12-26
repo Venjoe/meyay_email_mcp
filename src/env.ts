@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { parseEnv } from 'node:util';
 
 /** Also reads UTF-16, in which Windows PowerShell saves files, and drops a byte order mark. */
@@ -20,10 +19,10 @@ export function loadEnvFile(): void {
   const file = configured || './.env';
   // Without a configured file the defaults could mean another database, so that must not pass unnoticed
   if (!configured && !fs.existsSync(file)) return;
-  const values = parseEnv(readEnvText(file));
-  const named = values.ENV_FILE_PATH?.trim();
-  if (!configured && named && path.resolve(named) !== path.resolve(file)) {
+  for (const [name, value] of Object.entries(parseEnv(readEnvText(file)))) process.env[name] ??= value;
+  // Changes are saved to ENV_FILE_PATH, so it must not name another file than the one just read
+  const named = process.env.ENV_FILE_PATH?.trim();
+  if (named && !(fs.existsSync(named) && fs.realpathSync.native(named) === fs.realpathSync.native(file))) {
     throw new Error(`${file} sets ENV_FILE_PATH to ${named}, which would not be read. Set ENV_FILE_PATH in the environment instead.`);
   }
-  for (const [name, value] of Object.entries(values)) process.env[name] ??= value;
 }

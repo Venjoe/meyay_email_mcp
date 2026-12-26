@@ -4,6 +4,8 @@ data
 certs
 config/accounts.json*
 config/clients.json*
+**/*.json.bak-*
+**/*.json.tmp-*
 .env
 .env.*
 .git
