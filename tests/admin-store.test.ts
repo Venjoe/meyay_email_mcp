@@ -158,6 +158,16 @@ test('env sync keeps a symlink and updates its target', { skip: process.platform
   assert.equal(syncEnvFile(link, { PORT: '4444' }).updated, true);
   assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
   assert.equal(fs.readFileSync(target, 'utf8'), 'PORT=4444\n');
+  // `..` after a linked folder leads out of the folder it points to
+  fs.mkdirSync(path.join(dir, 'releases/v2'), { recursive: true });
+  fs.symlinkSync('releases/v2', path.join(dir, 'current'));
+  fs.writeFileSync(path.join(dir, 'releases/shared.env'), 'PORT=3840\n');
+  fs.writeFileSync(path.join(dir, 'shared.env'), 'PORT=1\n');
+  fs.rmSync(link);
+  fs.symlinkSync('current/../shared.env', link);
+  syncEnvFile(link, { PORT: '4444' });
+  assert.equal(fs.readFileSync(path.join(dir, 'releases/shared.env'), 'utf8'), 'PORT=4444\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'shared.env'), 'utf8'), 'PORT=1\n');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

@@ -233,7 +233,7 @@ export function syncEnvFile(envFilePath: string, updates: Record<string, string>
     return { updated: false, detail: `Env file not found at ${requested}; saved to SQLite only.` };
   }
   // Replacing a symlink would leave its target unchanged
-  const resolved = fs.lstatSync(requested).isSymbolicLink() ? fs.realpathSync(requested) : requested;
+  const resolved = fs.lstatSync(requested).isSymbolicLink() ? fs.realpathSync.native(requested) : requested;
 
   let content = readEnvText(resolved);
   for (const [key, value] of Object.entries(updates)) {
