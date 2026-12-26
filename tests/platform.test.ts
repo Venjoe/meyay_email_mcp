@@ -41,32 +41,51 @@ test('the CLI reads .env in the working directory, and the real environment wins
 
 test('the server starts from a folder with .env and stops cleanly', async (t) => {
   const dir = tempDir(t);
-  const probe = net.createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const { port } = probe.address() as net.AddressInfo;
-  await new Promise((resolve) => probe.close(resolve));
   fs.mkdirSync(path.join(dir, 'config'));
   fs.writeFileSync(path.join(dir, 'config/accounts.json'), '{"accounts":[]}');
-  fs.writeFileSync(path.join(dir, '.env'), `PORT=${port}\n`);
-
-  const child = spawn(process.execPath, [compiled('index.js')], { cwd: dir, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
-  t.after(() => child.kill('SIGKILL'));
-  let output = '';
-  child.stderr.on('data', (chunk) => (output += String(chunk)));
-  const exited = once(child, 'exit');
-  const started = new Promise<void>((resolve) => {
-    child.stdout.on('data', (chunk) => {
-      output += String(chunk);
-      if (output.includes('server_started')) resolve();
+  const start = async (port: number) => {
+    fs.writeFileSync(path.join(dir, '.env'), `PORT=${port}\n`);
+    const child = spawn(process.execPath, [compiled('index.js')], { cwd: dir, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    t.after(() => child.kill('SIGKILL'));
+    const run = { child, output: '', closed: once(child, 'close') };
+    child.stderr.on('data', (chunk) => (run.output += String(chunk)));
+    const started = new Promise<void>((resolve) => {
+      child.stdout.on('data', (chunk) => {
+        run.output += String(chunk);
+        if (run.output.includes('server_started')) resolve();
+      });
     });
-  });
-  await Promise.race([started, exited]);
-  assert.match(output, /server_started/);
+    await Promise.race([started, run.closed]);
+    return run;
+  };
+  const reserve = async () => {
+    const holder = net.createServer().listen(0, '127.0.0.1');
+    await once(holder, 'listening');
+    return { port: (holder.address() as net.AddressInfo).port, release: () => new Promise((resolve) => holder.close(resolve)) };
+  };
+
+  const taken = await reserve();
+  const failed = await start(taken.port);
+  await taken.release();
+  assert.match(failed.output, /EADDRINUSE/);
+  assert.doesNotMatch(failed.output, /server_started/);
+  assert.equal((await failed.closed)[0], 1);
+
+  // Another process can take a released port first
+  let port = 0;
+  let run = failed;
+  for (let attempt = 0; attempt < 5 && run.output.includes('EADDRINUSE'); attempt += 1) {
+    const free = await reserve();
+    port = free.port;
+    await free.release();
+    run = await start(port);
+  }
+  assert.match(run.output, /server_started/);
   assert.equal((await fetch(`http://127.0.0.1:${port}/health`, { headers: { connection: 'close' } })).status, 200);
-  child.kill('SIGTERM');
-  const [code] = await exited;
+  run.child.kill('SIGTERM');
+  const [code] = await run.closed;
   // Windows has no signals: there, kill() ends the process at once
-  if (process.platform !== 'win32') assert.equal(code, 0, output);
+  if (process.platform !== 'win32') assert.equal(code, 0, run.output);
 });
 
 test('generate-master-key.mjs prints a 32-byte key', () => {

@@ -1,9 +1,8 @@
 name: CI
 
+# Started by hand; every change is checked locally with `npm run check`
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

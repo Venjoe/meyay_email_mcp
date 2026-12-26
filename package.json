@@ -25,6 +25,7 @@
     "dev": "node scripts/dev.mjs",
     "test": "npm run test:build && node --test dist-test/tests/*.test.js",
     "test:build": "tsc -p tsconfig.test.json",
+    "check": "npm run typecheck && npm test",
     "generate:key": "node scripts/generate-master-key.mjs",
     "generate:token": "node scripts/generate-token.mjs",
     "hotmail:oauth": "node scripts/hotmail-oauth.mjs"

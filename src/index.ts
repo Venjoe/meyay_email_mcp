@@ -168,7 +168,11 @@ function main() {
   const effectiveHost = process.env.DOCKER_CONTAINER === 'true' ? config.host ?? '0.0.0.0' : networkSettings.listenHost;
   const effectivePort = process.env.DOCKER_CONTAINER === 'true' ? config.port : networkSettings.port;
 
-  const server = app.listen(effectivePort, effectiveHost, () => {
+  const server = app.listen(effectivePort, effectiveHost, (err?: Error) => {
+    if (err) {
+      console.error(JSON.stringify({ event: 'server_start_failed', detail: err.message }));
+      process.exit(1);
+    }
     console.log(
       JSON.stringify({
         event: 'server_started',

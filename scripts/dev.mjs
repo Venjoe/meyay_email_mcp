@@ -9,7 +9,17 @@ if (first.status !== 0) process.exit(first.status ?? 1);
 const children = [[...tsc, '--watch', '--preserveWatchOutput'], ['--watch', 'dist/index.js']].map((args) =>
   spawn(process.execPath, args, { stdio: 'inherit' })
 );
-const stop = () => children.forEach((child) => child.kill());
-for (const child of children) child.on('exit', stop);
+let stopping = false;
+const stop = () => {
+  stopping = true;
+  children.forEach((child) => child.kill());
+};
+for (const child of children) {
+  child.on('exit', (code) => {
+    // Neither ends by itself, so this is a failure even with code 0
+    if (!stopping) process.exitCode = code || 1;
+    stop();
+  });
+}
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);

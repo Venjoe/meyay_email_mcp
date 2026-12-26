@@ -89,6 +89,7 @@ npm ci
 npm run build
 cp .env.example .env
 cp config/accounts.example.json config/accounts.json
+chmod 600 .env config/accounts.json   # not on Windows
 # -> replace the example accounts with your own
 npm run generate:key
 # -> paste into CREDENTIALS_MASTER_KEY in .env
@@ -152,7 +153,10 @@ For full step-by-step instructions (including Entra ID app certificates, Exchang
 npm run typecheck   # TypeScript strict check
 npm run build       # Compile src/ -> dist/
 npm test            # Compile + run node:test suite
+npm run check       # Both; run it before every merge
 ```
+
+The GitHub workflow runs the same checks on Linux, macOS and Windows. It is started by hand (**Actions → CI → Run workflow**), before a release or after platform-specific changes.
 
 ## Security Notice
 
