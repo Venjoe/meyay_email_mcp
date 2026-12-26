@@ -105,12 +105,15 @@ export function decodeHeaderWords(value: string): string {
 /**
  * Parses an address header. Separators inside quotes, comments and angle brackets do not count, so
  * a display name that looks like an address is never mistaken for the real one.
- * What may be an address but is not returned, such as "a b"@example.com, goes to `onUnsupported`.
+ * `onUnsupported` is called when the header may hold an address that is not returned, such as
+ * "a b"@example.com: every entry has to have one @ outside quotes and comments if it is
+ * returned, and none if it is not.
  */
-export function parseAddressList(header: string, onUnsupported?: (address: string) => void): MailAddress[] {
+export function parseAddressList(header: string, onUnsupported?: () => void): MailAddress[] {
   const result: MailAddress[] = [];
   let name = '';
-  let unquoted = '';
+  let ats = 0;
+  let unsupported = false;
   let angle: string | null = null;
   let inAngle = false;
   let inAngleQuote = false;
@@ -120,24 +123,28 @@ export function parseAddressList(header: string, onUnsupported?: (address: strin
 
   const flush = () => {
     const address = (angle ?? name).trim();
-    if (/^[^\s@<>]+@[^\s@<>]+$/.test(address)) {
+    const found = /^[^\s@<>]+@[^\s@<>]+$/.test(address);
+    if (ats !== (found ? 1 : 0)) unsupported = true;
+    if (found) {
       const display = angle === null ? '' : decodeHeaderWords(name).replace(/\s+/g, ' ').trim();
       result.push(display ? { address, name: display } : { address });
-    } else if (address.includes('@')) onUnsupported?.(address);
+    }
     name = '';
-    unquoted = '';
+    ats = 0;
     angle = null;
   };
 
   for (let i = 0; i < header.length; i += 1) {
     const c = header[i]!;
+    if (c === '@' && !inQuote && !inAngleQuote && depth === 0) ats += 1;
     if (c === '\\' && (inQuote || depth > 0)) {
       i += 1;
       if (inQuote && i < header.length) name += header[i];
     } else if (depth > 0) {
       if (c === '(') depth += 1;
       else if (c === ')') depth -= 1;
-    } else if (inAngle) {
+    } else if (inAngle && c === '(' && !inAngleQuote) depth = 1;
+    else if (inAngle) {
       // Quotes are kept here: they mark the address as one of the unsupported forms
       if (c === '>' && !inAngleQuote) inAngle = false;
       else angle += c;
@@ -153,24 +160,17 @@ export function parseAddressList(header: string, onUnsupported?: (address: strin
       name += c;
     } else if (c === '(') depth = 1;
     else if (c === '<') {
-      if (angle !== null) onUnsupported?.(angle);
       inAngle = true;
       inAngleQuote = false;
       angle = '';
     } else if (c === ',' || c === ';') flush();
     // A colon ends a group name, as in "undisclosed-recipients:;"
-    else if (c === ':') {
-      if (unquoted.includes('@')) onUnsupported?.(unquoted);
-      name = '';
-      unquoted = '';
-    } else {
-      name += c;
-      unquoted += c;
-    }
+    else if (c === ':') name = '';
+    else name += c;
   }
-  // An unfinished comment may hide the rest
-  if (depth > 0) onUnsupported?.(header);
   flush();
+  // An unfinished quote or comment may hide the rest
+  if (unsupported || inQuote || inAngleQuote || depth > 0) onUnsupported?.();
   return result;
 }
 

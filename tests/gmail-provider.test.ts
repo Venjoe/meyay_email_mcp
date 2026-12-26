@@ -543,14 +543,19 @@ test('a draft with an address that cannot be shown and kept is refused', async (
     ['Cc', 'hidden@x.test: ok@x.test;'],
     ['Cc', 'ok@x.test, (hidden@x.test'],
     ['Cc', '<hidden@x.test> <ok@x.test>'],
+    ['Cc', '<ok@x.test> hidden@x.test'],
+    ['Cc', 'hidden@x.test <ok@x.test>'],
+    ['Cc', 'ok@x.test, "hidden, b@x.test'],
+    ['Cc', '<a(note@x.test>, ok@x.test'],
+    ['Cc', '"ok@x.test", "hidden box"@x.test'],
     ['Bcc', 'j@bücher.test'],
   ] as const) {
     drafts.set('r1', add(textPart('x', { ...headers, [name]: value }), ['DRAFT']));
     await assert.rejects(() => provider.getDraft('r1'), hasCode('UNSUPPORTED_ADDRESS'), value);
   }
   // Unfinished input is no address, so it hides nothing
-  drafts.set('r1', add(textPart('x', { ...headers, To: '"Team @ Work": a@x.test, bob;', Cc: 'undisclosed-recipients:;', Bcc: '"Doe, <J>" <j@x.test>' }), ['DRAFT']));
+  drafts.set('r1', add(textPart('x', { ...headers, To: '"Team @ Work": a@x.test, bob;', Cc: 'Desk <c(note >)@x.test>, d@x.test (at @ work)', Bcc: '"Doe, <J>" <j@x.test>' }), ['DRAFT']));
   const draft = await provider.getDraft('r1');
-  assert.deepEqual([draft.to, draft.bcc], [['a@x.test'], ['j@x.test']]);
+  assert.deepEqual([draft.to, draft.cc, draft.bcc], [['a@x.test'], ['c@x.test', 'd@x.test'], ['j@x.test']]);
   assert.ok(!calls.some((c) => c.path === '/drafts/send'));
 });
