@@ -1,0 +1,30 @@
+# Dependencies & build
+node_modules/
+dist/
+dist-test/
+coverage/
+
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+# With the backups and temporary files that scripts create next to them
+config/accounts.json*
+config/clients.json*
+data/
+certs/
+*.pfx
+*.pem
+*.key
+*.crt
+*.db
+*.db-shm
+*.db-wal
+*.enc
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
