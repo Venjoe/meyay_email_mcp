@@ -9,7 +9,14 @@ test('example config files load, and no insecure defaults are applied', () => {
   const config = loadConfig({
     ACCOUNTS_CONFIG_PATH: 'config/accounts.example.json',
     CLIENTS_CONFIG_PATH: 'config/clients.example.json',
+    SQLITE_DB_PATH: '',
+    CREDENTIALS_FILE_PATH: ' ',
+    GRAPH_BASE_URL: '',
   });
+  // An empty line in .env means the default, as in the CLI and the scripts
+  assert.equal(config.sqliteDbPath, './data/email-mcp.db');
+  assert.equal(config.credentialsFilePath, './data/credentials.enc');
+  assert.equal(config.graphBaseUrl, 'https://graph.microsoft.com/v1.0');
   assert.equal(config.clients.length, 0);
   assert.equal(config.bindIp, '127.0.0.1');
   assert.equal(config.host, undefined);

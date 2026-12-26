@@ -8,6 +8,7 @@ import {
   type ClientConfig,
   type PermissionScope,
 } from '../types.js';
+import { readEnvText } from '../env.js';
 import {
   generateApiToken,
   generateSessionToken,
@@ -232,7 +233,7 @@ export function syncEnvFile(envFilePath: string, updates: Record<string, string>
     return { updated: false, detail: `Env file not found at ${resolved}; saved to SQLite only.` };
   }
 
-  let content = fs.readFileSync(resolved, 'utf8');
+  let content = readEnvText(resolved);
   for (const [key, value] of Object.entries(updates)) {
     const lineRegex = new RegExp(`^${key}=.*$`, 'm');
     if (lineRegex.test(content)) {

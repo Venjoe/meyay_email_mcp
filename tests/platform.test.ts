@@ -45,6 +45,16 @@ test('the CLI reads .env in the working directory, and the real environment wins
   fs.writeFileSync(path.join(dir, '.env'), '\ufeffSQLITE_DB_PATH=./bom.db\n');
   run();
   assert.equal(fs.existsSync(path.join(dir, 'bom.db')), true);
+  // Settings are read from one file and saved to the same one
+  fs.writeFileSync(path.join(dir, '.env'), '\ufeffSQLITE_DB_PATH=./größe.db\r\nPORT=3840\r\n', 'utf16le');
+  const sync = spawnSync(process.execPath, [compiled('cli/admin.js'), 'network', 'set', '--port', '4444'], { cwd: dir, env: cleanEnv(), encoding: 'utf8' });
+  assert.equal(sync.status, 0, sync.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, '.env'), 'utf8'), 'SQLITE_DB_PATH=./größe.db\r\nPORT=4444\r\n');
+  fs.writeFileSync(path.join(dir, 'other.env'), 'SQLITE_DB_PATH=./other.db\n');
+  fs.writeFileSync(path.join(dir, '.env'), 'ENV_FILE_PATH=./other.env\n');
+  assert.throws(() => run(), /ENV_FILE_PATH/);
+  fs.writeFileSync(path.join(dir, '.env'), 'ENV_FILE_PATH=.env\n');
+  run();
   // Never fall back to another database than the one that was asked for
   assert.throws(() => run({ ENV_FILE_PATH: './missing.env' }), /missing\.env/);
 });

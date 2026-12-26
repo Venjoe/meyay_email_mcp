@@ -22,7 +22,7 @@ function parseArg(flag, fallback) {
 const masterKeyBase64 = process.env.CREDENTIALS_MASTER_KEY?.trim();
 const clientId = process.env.HOTMAIL_CLIENT_ID?.trim();
 const tenantId = process.env.HOTMAIL_TENANT_ID?.trim() || 'consumers';
-const credentialsPath = path.resolve(process.env.CREDENTIALS_FILE_PATH || './data/credentials.enc');
+const credentialsPath = path.resolve(process.env.CREDENTIALS_FILE_PATH?.trim() || './data/credentials.enc');
 const credentialKey = parseArg('--credential-key', 'hotmail');
 const expectedEmail = parseArg('--email');
 const scopes = [

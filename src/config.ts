@@ -106,8 +106,8 @@ function parseIntEnv(value: string | undefined, fallback: number): number {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const accountsConfigPath = env.ACCOUNTS_CONFIG_PATH ?? './config/accounts.json';
-  const clientsConfigPath = env.CLIENTS_CONFIG_PATH ?? './config/clients.json';
+  const accountsConfigPath = env.ACCOUNTS_CONFIG_PATH?.trim() || './config/accounts.json';
+  const clientsConfigPath = env.CLIENTS_CONFIG_PATH?.trim() || './config/clients.json';
 
   const accountsFile = loadJsonFile(accountsConfigPath, accountsFileSchema, 'accounts config');
   const resolvedClientsPath = path.resolve(clientsConfigPath);
@@ -153,19 +153,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host: env.HOST?.trim() || undefined,
     bindIp: env.BIND_IP?.trim() || '127.0.0.1',
     port: parseIntEnv(env.PORT, 3840),
-    logLevel: env.LOG_LEVEL ?? 'info',
+    logLevel: env.LOG_LEVEL?.trim() || 'info',
     accountsConfigPath,
     clientsConfigPath,
-    sqliteDbPath: env.SQLITE_DB_PATH ?? './data/email-mcp.db',
-    credentialsFilePath: env.CREDENTIALS_FILE_PATH ?? './data/credentials.enc',
+    sqliteDbPath: env.SQLITE_DB_PATH?.trim() || './data/email-mcp.db',
+    credentialsFilePath: env.CREDENTIALS_FILE_PATH?.trim() || './data/credentials.enc',
     credentialsMasterKey: env.CREDENTIALS_MASTER_KEY?.trim() || undefined,
     envFilePath: env.ENV_FILE_PATH?.trim() || undefined,
     adminUiEnabled,
     adminDefaultUser: env.ADMIN_DEFAULT_USER?.trim() || 'admin',
     adminDefaultPassword: env.ADMIN_DEFAULT_PASSWORD?.trim() || undefined,
     adminSessionTtlHours: parseIntEnv(env.ADMIN_SESSION_TTL_HOURS, 24),
-    gmailBaseUrl: (env.GMAIL_BASE_URL ?? 'https://gmail.googleapis.com').replace(/\/+$/, ''),
-    graphBaseUrl: (env.GRAPH_BASE_URL ?? 'https://graph.microsoft.com/v1.0').replace(/\/+$/, ''),
+    gmailBaseUrl: (env.GMAIL_BASE_URL?.trim() || 'https://gmail.googleapis.com').replace(/\/+$/, ''),
+    graphBaseUrl: (env.GRAPH_BASE_URL?.trim() || 'https://graph.microsoft.com/v1.0').replace(/\/+$/, ''),
     allowedCorsOrigins,
     maxBatchSize: Math.min(parseIntEnv(env.MAX_BATCH_SIZE, 25), 100),
     defaultMaxMessageChars: parseIntEnv(env.DEFAULT_MAX_MESSAGE_CHARS, 8000),

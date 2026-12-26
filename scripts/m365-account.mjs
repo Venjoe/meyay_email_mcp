@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import './load-env.mjs';
 
-const ACCOUNTS = process.env.ACCOUNTS_CONFIG_PATH || './config/accounts.json';
+const ACCOUNTS = process.env.ACCOUNTS_CONFIG_PATH?.trim() || './config/accounts.json';
 const USAGE = 'Usage: m365-account.mjs cert <alias> | enable <alias> <tenantId> <clientId>';
 
 /** Accepts an ID with or without dashes or braces and returns it in the usual form. */

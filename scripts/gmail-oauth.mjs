@@ -168,7 +168,7 @@ async function store() {
     throw new Error(`Received credentials for '${credential.email}', expected '${email}'. Nothing was saved.`);
   }
   const { EncryptedCredentialStore } = await import('../dist/auth/crypto-store.js');
-  const file = process.env.CREDENTIALS_FILE_PATH || './data/credentials.enc';
+  const file = process.env.CREDENTIALS_FILE_PATH?.trim() || './data/credentials.enc';
   await new EncryptedCredentialStore(file, masterKey).set(credentialKey, {
     refreshToken: credential.refreshToken,
     clientId: credential.clientId,

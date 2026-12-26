@@ -1,4 +1,4 @@
-/** Copy of src/env.ts, for scripts that must run without a build. */
+/** Reads .env like src/env.ts, for scripts that must run without a build. */
 import fs from 'node:fs';
 import { parseEnv } from 'node:util';
 
