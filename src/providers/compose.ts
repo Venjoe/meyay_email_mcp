@@ -36,10 +36,17 @@ export interface ComposedMessage {
   autoCcApplied: boolean;
 }
 
+/** Decodes until nothing is left to decode, so that a file keeps its name when a draft is saved. */
+function fileName(part: MailPart): string {
+  let name = part.filename ?? '';
+  for (let next = decodeHeaderWords(name); next !== name; next = decodeHeaderWords(name)) name = next;
+  return name || 'unnamed';
+}
+
 export function fileMeta(part: MailPart): AttachmentMeta {
   return {
     id: filePartId(part),
-    name: decodeHeaderWords(part.filename ?? '') || 'unnamed',
+    name: fileName(part),
     contentType: part.mimeType || 'application/octet-stream',
     size: part.body?.size ?? 0,
     isInline: isInlineFile(part),

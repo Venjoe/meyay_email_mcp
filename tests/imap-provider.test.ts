@@ -413,7 +413,7 @@ test('an unknown result is told apart from a refusal', async (t) => {
 
 test('saving a foreign draft unchanged does not make it another mail', async (t) => {
   const { provider, outgoing, add } = fakeMailbox(t);
-  const raw = `From: alias@x.test\r\nTo: a@x.test\r\nCc: ${SELF}\r\nSubject: folded\r\n\tsubject\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n--b\r\nContent-Type: message/x-odd; name="f"\r\nContent-Disposition: attachment; filename*=UTF-8''a%2Fb.txt\r\n\r\nx\r\n--b--`;
+  const raw = `From: alias@x.test\r\nTo: a@x.test\r\nCc: ${SELF}\r\nSubject: folded\r\n\tsubject\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n--b\r\nContent-Type: message/x-odd; name="f"\r\nContent-Disposition: attachment; filename*=UTF-8''a%2Fb.txt\r\n\r\nx\r\n--b\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename*=UTF-8''%3D%3FUTF-8%3FQ%3F%3D3D%3D3FUTF-8%3D3FQ%3D3Fa%3D3F%3D3D%3F%3D\r\n\r\nx\r\n--b--`;
   const draft = await provider.getDraft(add('Draft', raw));
   // Mail always goes out under the account's own address, so that is what the review shows
   assert.equal(draft.from, SELF);
@@ -422,4 +422,12 @@ test('saving a foreign draft unchanged does not make it another mail', async (t)
   assert.equal(computeSendFingerprint(saved), computeSendFingerprint(draft));
   await provider.sendDraft(saved.draftId);
   assert.match(outgoing[0]!.message, /^From: me@mail\.test\r$/m);
+});
+
+test('the copy to oneself always goes to the address of the account', async (t) => {
+  const { provider, outgoing } = fakeMailbox(t);
+  const draft = await provider.createDraft({ to: ['a@x.test'], cc: ['ME@mail.test'], subject: 's', body: 'x' }, true);
+  assert.deepEqual(draft.cc, ['ME@mail.test']);
+  await provider.sendDraft(draft.draftId);
+  assert.deepEqual(outgoing[0]!.envelope.to, ['a@x.test', SELF]);
 });

@@ -65,7 +65,8 @@ export function computeDraftSha256(payload: CanonicalDraftPayload): string {
 export function computeSendFingerprint(draft: DraftSnapshot): string {
   const canonical = {
     account: draft.account.trim().toLowerCase(),
-    from: lowerDomain(draft.from),
+    // Approval hashes ignore the case of the account's own address, so it must not matter here
+    from: draft.from.trim().toLowerCase(),
     replyTo: normalizeAddresses(draft.replyTo ?? []),
     to: normalizeAddresses(draft.to),
     cc: normalizeAddresses(draft.cc),

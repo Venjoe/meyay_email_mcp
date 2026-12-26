@@ -110,6 +110,7 @@ export function decodeHeaderWords(value: string): string {
 export function parseAddressList(header: string, onUnsupported?: (address: string) => void): MailAddress[] {
   const result: MailAddress[] = [];
   let name = '';
+  let unquoted = '';
   let angle: string | null = null;
   let inAngle = false;
   let inAngleQuote = false;
@@ -124,6 +125,7 @@ export function parseAddressList(header: string, onUnsupported?: (address: strin
       result.push(display ? { address, name: display } : { address });
     } else if (address.includes('@')) onUnsupported?.(address);
     name = '';
+    unquoted = '';
     angle = null;
   };
 
@@ -158,9 +160,13 @@ export function parseAddressList(header: string, onUnsupported?: (address: strin
     } else if (c === ',' || c === ';') flush();
     // A colon ends a group name, as in "undisclosed-recipients:;"
     else if (c === ':') {
-      if (name.includes('@')) onUnsupported?.(name);
+      if (unquoted.includes('@')) onUnsupported?.(unquoted);
       name = '';
-    } else name += c;
+      unquoted = '';
+    } else {
+      name += c;
+      unquoted += c;
+    }
   }
   // An unfinished comment may hide the rest
   if (depth > 0) onUnsupported?.(header);

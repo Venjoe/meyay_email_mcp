@@ -686,7 +686,9 @@ export class ImapProvider implements MailProvider {
     });
 
     const { message, messageId, ref } = prepared;
-    const recipients = [...new Set([...message.to, ...message.cc, ...message.bcc].map(lowerDomain))];
+    // The account's own address counts in any case, as it does for the copy to oneself
+    const toEnvelope = (a: string) => (a.trim().toLowerCase() === this.email.toLowerCase() ? this.email : lowerDomain(a));
+    const recipients = [...new Set([...message.to, ...message.cc, ...message.bcc].map(toEnvelope))];
     const mime = buildMime({ ...message, bcc: [] });
     // Only the files of drafts from other mail programs have been checked so far
     assertMessageFits(mime);

@@ -586,6 +586,8 @@ test('an address that differs only in case can be another mailbox', async () => 
   assert.equal(domain.contentSha256, lower.contentSha256);
   assert.notEqual(computeSendFingerprint(upper), computeSendFingerprint(lower));
   assert.equal(computeSendFingerprint(domain), computeSendFingerprint(lower));
+  // Approval hashes ignore the case of the account's own address, so this must stay the same mail
+  assert.equal(computeSendFingerprint({ ...lower, from: lower.from.toUpperCase() }), computeSendFingerprint(lower));
   db.close();
 });
 
@@ -611,6 +613,7 @@ test('a move waits for a send under way, so that an unconfirmed draft stays bloc
     started();
     await lost;
     provider.getDraft = async () => {
+      provider.getDraft = getDraft;
       throw new Error('offline');
     };
     steps.push('send failed');
@@ -687,5 +690,44 @@ test('updating a draft that could not be read after an unconfirmed send keeps th
   Object.assign(provider, { getDraft, sendDraft: async () => undefined });
   const edited = await service.updateDraft(user, 'work', draft.draftId, { body: 'y' });
   assert.equal((await service.sendDraft(user, 'work', draft.draftId, edited.contentSha256)).ok, true);
+  db.close();
+});
+
+test('moving or deleting a draft that may be out first notes its content', async () => {
+  const { db, provider, service } = setup();
+  const user = principal(['draft:write', 'draft:send', 'mail:move']);
+  const { getDraft, updateDraft } = provider;
+  let done = 0;
+  // Like Graph, lose the answer after the change was made
+  const lost = async () => {
+    done += 1;
+    throw new Error('lost');
+  };
+  Object.assign(provider, { moveMessage: lost, deleteDraft: lost });
+  const actions = [
+    (id: string) => service.moveMessage(user, 'work', id, 'archive'),
+    (id: string) => service.deleteDraft(user, 'work', id),
+  ];
+  for (const [i, act] of actions.entries()) {
+    const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: `S ${i}`, body: 'reviewed' });
+    provider.sendDraft = async (id) => {
+      await updateDraft(id, { body: 'slipped in' }, false);
+      provider.getDraft = async () => {
+        throw new Error('offline');
+      };
+      throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
+    };
+    await assert.rejects(() => service.sendDraft(user, 'work', draft.draftId, draft.contentSha256), rejectsWith('SEND_RESULT_UNKNOWN'));
+    await assert.rejects(() => act(draft.draftId), /offline/);
+    assert.equal(done, i);
+
+    provider.getDraft = getDraft;
+    await assert.rejects(() => act(draft.draftId), /lost/);
+    assert.equal(done, i + 1);
+    const slippedIn = await getDraft(draft.draftId);
+    provider.getDraft = async (draftId) => ({ ...slippedIn, draftId });
+    await assert.rejects(() => service.sendDraft(user, 'work', 'new-id', slippedIn.contentSha256), rejectsWith('SEND_BLOCKED'));
+    provider.getDraft = getDraft;
+  }
   db.close();
 });
