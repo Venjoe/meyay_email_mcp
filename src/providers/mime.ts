@@ -112,6 +112,7 @@ export function parseAddressList(header: string, onUnsupported?: (address: strin
   let name = '';
   let angle: string | null = null;
   let inAngle = false;
+  let inAngleQuote = false;
   let inQuote = false;
   let depth = 0;
 
@@ -134,13 +135,19 @@ export function parseAddressList(header: string, onUnsupported?: (address: strin
       if (c === '(') depth += 1;
       else if (c === ')') depth -= 1;
     } else if (inAngle) {
-      if (c === '>') inAngle = false;
+      // Quotes are kept here: they mark the address as one of the unsupported forms
+      if (c === '>' && !inAngleQuote) inAngle = false;
       else angle += c;
+      if (c === '\\' && inAngleQuote && i + 1 < header.length) {
+        i += 1;
+        angle += header.charAt(i);
+      } else if (c === '"') inAngleQuote = !inAngleQuote;
     } else if (c === '"') inQuote = !inQuote;
     else if (inQuote) name += c;
     else if (c === '(') depth = 1;
     else if (c === '<') {
       inAngle = true;
+      inAngleQuote = false;
       angle = '';
     } else if (c === ',' || c === ';') flush();
     // A colon ends a group name, as in "undisclosed-recipients:;"
@@ -287,8 +294,13 @@ function multipart(subtype: string, parts: string[]): string {
   );
 }
 
+/** File name as it is sent: without line breaks and folders. */
+export function safeFileName(name: string): string {
+  return singleLine(name).replace(/[/\\]/g, '_') || 'unnamed';
+}
+
 function filePart(file: OutgoingFile, inline: boolean): string {
-  const name = singleLine(file.name).replace(/[/\\]/g, '_') || 'unnamed';
+  const name = safeFileName(file.name);
   const ascii = name.replace(/[^\x20-\x7e]|["%]/g, '_');
   const encoded = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   // Attached emails may not be base64-encoded as message/*, so they travel as plain files

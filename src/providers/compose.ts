@@ -101,13 +101,17 @@ function formatName(address: MailAddress | undefined): string {
 
 /** Refuses addresses that would be sent to but not shown, or lost when the draft is saved again. */
 function draftAddresses(payload: MailPart | undefined, name: string): string[] {
-  return parseAddressList(headerOf(payload, name), () => {
+  const refuse = () => {
     throw new AppError(
       'UNSUPPORTED_ADDRESS',
       `The draft's ${name} header has an address in a form that is not supported. Correct it in your mail program.`,
       422
     );
-  }).map((a) => a.address);
+  };
+  const addresses = parseAddressList(headerOf(payload, name), refuse).map((a) => a.address);
+  // What the parser unquoted, or a literal such as a@[192.0.2.1], could not be written back
+  if (addresses.some((a) => /[()[\]\\,;:"]/.test(a))) refuse();
+  return addresses;
 }
 
 /** What the reviewer sees and approves. `revision` must change whenever the stored draft does. */

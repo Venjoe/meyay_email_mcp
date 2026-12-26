@@ -563,7 +563,9 @@ export class ImapProvider implements MailProvider {
   private snapshot(ref: MessageRef, loaded: LoadedMessage): DraftSnapshot {
     const draftId = this.encodeId(ref);
     // Stored messages never change in IMAP: every edit creates a new one with a new ID
-    return toDraftSnapshot(loaded, { account: this.accountAlias, email: this.email, draftId, revision: draftId });
+    const snapshot = toDraftSnapshot(loaded, { account: this.accountAlias, email: this.email, draftId, revision: draftId });
+    // SMTP sends under the account's own address, whatever sender the stored draft names
+    return { ...snapshot, from: this.email };
   }
 
   async getDraft(draftId: string): Promise<DraftSnapshot> {

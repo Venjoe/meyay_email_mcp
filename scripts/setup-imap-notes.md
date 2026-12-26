@@ -56,14 +56,14 @@ API keys with an explicit account list also need the new alias. See `docs/ADMIN_
 | `query` | Words in headers and body. It can be combined with the other filters. |
 | `hasAttachments`, `since`, `before`, `to` | Checked after loading. A call looks at up to 500 messages and stops after about 10 seconds, so a page can be short or empty while `nextCursor` is set. |
 | Replies | Plain text with the original quoted. Forwards keep HTML, images and attachments. |
-| Sending | Sends exactly the reviewed fields and files. A copy is added to the sent folder if the mail server does not store one, and the draft moves to the trash. |
+| Sending | Sends exactly the reviewed fields and files, always under the account's own address. A copy is added to the sent folder if the mail server does not store one, and the draft moves to the trash. |
 
 ## Troubleshooting
 
 - **`INVALID_MESSAGE_ID`**: the ID belongs to another account, or comes from a server version before IDs named their mailbox. List the messages again.
 - **`MISSING_PASSWORD`**: no app password is stored for this address. Repeat step 3.
 - **`MAIL_AUTH_FAILED`**: the server refused the password, for example because it was revoked. Create a new one and repeat step 3. After a refusal the server waits a minute before trying the same password again.
-- **`SEND_RESULT_UNKNOWN`**: the mail server did not confirm the sending, so the message may be out. The server never repeats it and refuses the same content (`SEND_BLOCKED`) until a restart. Check the sent folder and ask the recipient if needed; to send it anyway, change the draft's content and approve the new version.
+- **`SEND_RESULT_UNKNOWN`**: the mail server did not confirm the sending, so the message may be out. The server never repeats it and refuses the same content (`SEND_BLOCKED`) until a restart. Check the sent folder and ask the recipient if needed; to send it anyway, change the draft's text, recipients or attachment names and approve the new version.
 - **`ALREADY_SENT`**: the draft was sent before, but could not be moved out of the drafts folder.
 - **`DRAFT_REPLACED`**: this is an old version of an edited draft that could not be moved to the trash. Send the new version and delete this one.
 - **`SMTP_ERROR`**: the message was refused and not sent. The status code is in the message.

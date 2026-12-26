@@ -193,6 +193,15 @@ export class MailService {
     return results;
   }
 
+  private async move(config: AccountConfig, provider: MailProvider, messageId: string, folder: string): Promise<MoveResult> {
+    const moved = await provider.moveMessage(messageId, folder);
+    // A draft that may be out stays blocked under its new ID
+    if (this.unreadUnconfirmedDrafts.has(`${config.alias} ${messageId}`)) {
+      this.unreadUnconfirmedDrafts.add(`${config.alias} ${moved.newMessageId}`);
+    }
+    return moved;
+  }
+
   /** Single policy gate for every operation that changes a message's folder, including undo. */
   private async enforceMovePolicy(
     principal: ClientPrincipal,
@@ -279,7 +288,7 @@ export class MailService {
       action: 'move_message',
     });
 
-    const moved = await provider.moveMessage(messageId, destinationFolder);
+    const moved = await this.move(config, provider, messageId, destinationFolder);
     const audit = this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,
@@ -357,7 +366,7 @@ export class MailService {
       action: 'delete_message_to_trash',
     });
 
-    const moved = await provider.moveMessage(messageId, 'trash');
+    const moved = await this.move(config, provider, messageId, 'trash');
     const audit = this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,
@@ -599,7 +608,7 @@ export class MailService {
       });
       throw new AppError(
         'SEND_BLOCKED',
-        'An earlier attempt to send this content was not confirmed, so it may already be out. It was not sent again. Check the sent folder and ask the user; to send it anyway, change its content and get the new version approved.',
+        'An earlier attempt to send this content was not confirmed, so it may already be out. It was not sent again. Check the sent folder and ask the user; to send it anyway, change its text, recipients or attachment names and get the new version approved.',
         409
       );
     }
@@ -799,7 +808,7 @@ export class MailService {
       destinationClass,
       { overrideWhitelist: Boolean(options?.overrideWhitelist), action: 'undo_move' }
     );
-    const moved = await provider.moveMessage(record.newMessageId, record.fromFolder);
+    const moved = await this.move(config, provider, record.newMessageId, record.fromFolder);
     const undoAudit = this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,

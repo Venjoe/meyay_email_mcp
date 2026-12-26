@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { safeFileName } from '../providers/mime.js';
 import type { DraftAttachmentMeta, DraftSnapshot } from '../types.js';
 
 export interface CanonicalDraftPayload {
@@ -57,25 +58,22 @@ export function computeDraftSha256(payload: CanonicalDraftPayload): string {
 
 /**
  * Identifies what a recipient would get, to recognize a mail that may already be out. Unlike the
- * approval hash it leaves out IDs, revisions and times, which change when a draft is moved or saved.
+ * approval hash it leaves out all that moving a draft or saving it unchanged can alter: IDs,
+ * revisions, times, and the type and size reported for a file. A file therefore counts by its name
+ * alone. Replacing its content does not make another mail, which errs on the safe side.
  */
 export function computeSendFingerprint(draft: DraftSnapshot): string {
-  return computeDraftSha256({
-    account: draft.account,
-    from: draft.from,
-    replyTo: draft.replyTo,
-    to: draft.to,
-    cc: draft.cc,
-    bcc: draft.bcc,
-    subject: draft.subject,
+  const canonical = {
+    account: draft.account.trim().toLowerCase(),
+    from: lowerDomains([draft.from]),
+    replyTo: lowerDomains(draft.replyTo ?? []),
+    to: lowerDomains(draft.to),
+    cc: lowerDomains(draft.cc),
+    bcc: lowerDomains(draft.bcc),
+    subject: draft.subject.trim(),
     bodyType: draft.bodyType,
-    body: draft.body,
-    attachments: draft.attachments.map(({ name, contentType, size, isInline }) => ({
-      id: JSON.stringify([name, contentType, size, isInline]),
-      name,
-      contentType,
-      size,
-      isInline,
-    })),
-  });
+    body: normalizeNewlines(draft.body),
+    files: draft.attachments.map((a) => safeFileName(a.name)).sort(),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
 }
