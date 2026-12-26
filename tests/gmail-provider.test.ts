@@ -566,3 +566,39 @@ test('a draft with an address that cannot be shown and kept is refused', async (
   assert.deepEqual([draft.to, draft.cc, draft.bcc], [['a@x.test'], ['c@x.test', 'd@x.test'], ['j@x.test']]);
   assert.ok(!calls.some((c) => c.path === '/drafts/send'));
 });
+
+test('a message that is gone is reported as such, and does not break a list', async (t) => {
+  const { provider, messages, drafts, add } = fakeGmail(t);
+  const calls = [
+    () => provider.getMessage('gone', {}),
+    () => provider.getAttachment('gone', '1', 100),
+    () => provider.updateMessage('gone', { isRead: true }),
+    () => provider.moveMessage('gone', 'archive'),
+    () => provider.createReplyDraft({ messageId: 'gone', comment: 'x' }, false),
+    () => provider.createForwardDraft({ messageId: 'gone', to: ['a@x.test'] }, false),
+  ];
+  for (const call of calls) await assert.rejects(call, hasCode('MESSAGE_NOT_FOUND'), String(call));
+
+  const kept = add(textPart('x'), ['INBOX']);
+  const deleted = add(textPart('x'), ['INBOX']);
+  drafts.set('r1', add(textPart('x'), ['DRAFT']));
+  const { fetch } = globalThis;
+  let answer = () => Response.json({ error: { code: 404, errors: [{ reason: 'notFound' }] } }, { status: 404 });
+  let missing = `/messages/${deleted}`;
+  t.mock.method(globalThis, 'fetch', (input: string, init?: RequestInit) =>
+    new URL(input).pathname.endsWith(missing) ? Promise.resolve(answer()) : fetch(input, init)
+  );
+  assert.deepEqual((await provider.listMessages({ folder: 'inbox' })).messages.map((m) => m.id), [kept]);
+  assert.equal(messages.size, 3);
+
+  // Deleted by another program after the list of drafts was read
+  for (missing of ['/drafts/r1', '/drafts/send']) {
+    await assert.rejects(() => provider.sendDraft('r1'), hasCode('MESSAGE_NOT_FOUND'));
+  }
+  missing = '/labels';
+  await assert.rejects(() => provider.listFolders(), hasCode('GMAIL_API_ERROR'));
+  // Other failures still fail the whole list
+  missing = `/messages/${deleted}`;
+  answer = () => Response.json({ error: { code: 403, status: 'PERMISSION_DENIED' } }, { status: 403 });
+  await assert.rejects(() => provider.listMessages({ folder: 'inbox' }), hasCode('GMAIL_API_ERROR'));
+});

@@ -343,14 +343,19 @@ export class GmailProvider implements MailProvider {
     const page = await this.search(list);
     const params = new URLSearchParams({ format: 'metadata' });
     for (const name of SUMMARY_HEADERS) params.append('metadataHeaders', name);
-    const [labels, messages] = await Promise.all([
+    const [labels, loaded] = await Promise.all([
       this.userLabels(),
       Promise.all(
         (page.messages ?? []).map((m) =>
-          this.request<GmailMessage>('GET', `/messages/${encodeURIComponent(m.id)}?${params}`)
+          this.request<GmailMessage>('GET', `/messages/${encodeURIComponent(m.id)}?${params}`).catch((err: unknown) => {
+            // Deleted since the search
+            if (err instanceof AppError && err.code === 'MESSAGE_NOT_FOUND') return null;
+            throw err;
+          })
         )
       ),
     ]);
+    const messages = loaded.filter((m) => m !== null);
     const attached = await this.withAttachments(messages, list);
     const inRange = messages.filter((m) => {
       const time = Number(m.internalDate);

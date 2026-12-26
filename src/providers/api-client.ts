@@ -42,8 +42,12 @@ const NOT_CONNECTED = new Set([
   'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
 ]);
-/** Requests for which Graph's ErrorItemNotFound means the message, not an attachment or a folder. */
-const GRAPH_MESSAGE_PATH = /^\/messages\/:id(\/(send|createReply|createReplyAll|createForward))?$/;
+/** Requests whose 404 with one of these codes means the message or draft, not an attachment or a folder. */
+const MESSAGE_NOT_FOUND = {
+  Graph: { codes: ['ErrorItemNotFound'], path: /^\/messages\/:id(\/(send|createReply|createReplyAll|createForward))?$/ },
+  // "/drafts/:id" includes /drafts/send
+  Gmail: { codes: ['notFound', 'NOT_FOUND'], path: /^\/(messages\/:id(\/(modify|trash))?|drafts\/:id)$/ },
+};
 /** Google reports throttling as 403 with one of these reasons. */
 const RETRYABLE_CODES = new Set(['rateLimitExceeded', 'userRateLimitExceeded']);
 
@@ -189,9 +193,8 @@ export class MailApiClient {
       if (!willRetry) {
         // A 4xx is a refusal. After a 5xx the server, or one behind a gateway, may still have sent it.
         if (sending && res.status >= 500) throw sendResultUnknown();
-        if (res.status === 404 && code === 'ErrorItemNotFound' && GRAPH_MESSAGE_PATH.test(this.redactPath(url))) {
-          throw messageNotFound();
-        }
+        const { codes, path } = MESSAGE_NOT_FOUND[service];
+        if (res.status === 404 && codes.includes(code ?? '') && path.test(this.redactPath(url))) throw messageNotFound();
         throw new AppError(
           `${service.toUpperCase()}_API_ERROR`,
           `${service} ${method} ${label} failed (${res.status}): ${text.slice(0, 500)}`,
