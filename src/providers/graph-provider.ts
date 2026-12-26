@@ -34,7 +34,6 @@ import {
   UNTRUSTED_CONTENT_NOTICE,
   filterByRecipient,
   normalizeTimestamp,
-  sendResultUnknown,
   stripHtmlToText,
   withAutoCc,
 } from './shared.js';
@@ -164,8 +163,6 @@ export class GraphMailProvider implements MailProvider {
   private readonly client: MailApiClient;
   private readonly wellKnownIdCache = new Map<string, string>();
   private readonly cursors: CursorCodec<CursorPayload>;
-  /** Drafts that may already be out. They must be edited before they can be sent again. */
-  private readonly unconfirmedSends = new Set<string>();
 
   constructor(
     account: GraphAppCertAccountConfig | GraphDelegatedOAuthAccountConfig,
@@ -588,11 +585,13 @@ export class GraphMailProvider implements MailProvider {
     const body = msg.body?.content ?? '';
     const subject = msg.subject ?? '';
     const from = mapRecipient(msg.from)?.address ?? this.email;
+    const replyTo = mapRecipients(msg.replyTo).map((r) => r.address);
 
     return {
       draftId: msg.id,
       account: this.accountAlias,
       from,
+      ...(replyTo.length > 0 ? { replyTo } : {}),
       to,
       cc,
       bcc,
@@ -611,6 +610,7 @@ export class GraphMailProvider implements MailProvider {
         body,
         attachments,
         from: from.toLowerCase() === this.email.toLowerCase() ? undefined : from,
+        replyTo,
       }),
       createdAt: msg.createdDateTime,
       lastModifiedAt: msg.lastModifiedDateTime,
@@ -692,7 +692,7 @@ export class GraphMailProvider implements MailProvider {
   async getDraft(draftId: string): Promise<DraftSnapshot> {
     const msg = await this.request<GraphMessage>(
       'GET',
-      `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}?$select=id,isDraft,subject,from,toRecipients,ccRecipients,bccRecipients,body,createdDateTime,lastModifiedDateTime&$expand=attachments($select=id,name,contentType,size,isInline,lastModifiedDateTime)`
+      `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}?$select=id,isDraft,subject,from,replyTo,toRecipients,ccRecipients,bccRecipients,body,createdDateTime,lastModifiedDateTime&$expand=attachments($select=id,name,contentType,size,isInline,lastModifiedDateTime)`
     );
     if (!msg.isDraft) {
       throw new AppError('NOT_A_DRAFT', `Message '${draftId}' is not a draft.`, 400);
@@ -725,7 +725,6 @@ export class GraphMailProvider implements MailProvider {
     await this.request('PATCH', `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}`, {
       body: patch,
     });
-    this.unconfirmedSends.delete(draftId);
 
     const latest = await this.getDraft(draftId);
     return { ...latest, autoCcApplied };
@@ -740,15 +739,9 @@ export class GraphMailProvider implements MailProvider {
   }
 
   async sendDraft(draftId: string): Promise<void> {
-    if (this.unconfirmedSends.has(draftId)) throw sendResultUnknown();
-    try {
-      await this.request('POST', `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}/send`, {
-        expectEmpty: true,
-        sending: true,
-      });
-    } catch (err) {
-      if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') this.unconfirmedSends.add(draftId);
-      throw err;
-    }
+    await this.request('POST', `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}/send`, {
+      expectEmpty: true,
+      sending: true,
+    });
   }
 }

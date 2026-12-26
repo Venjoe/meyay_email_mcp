@@ -269,6 +269,8 @@ export interface DraftSnapshot {
   draftId: string;
   account: string;
   from: string;
+  /** Where replies go, when the draft names other addresses than the sender. */
+  replyTo?: string[];
   to: string[];
   cc: string[];
   bcc: string[];

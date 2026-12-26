@@ -60,6 +60,11 @@ export class MailService {
   private readonly defaultDailySendLimit: number;
   /** Serializes draft edits, deletes, and sends per account (see sendDraft). */
   private readonly draftLock = new KeyedLock();
+  /**
+   * Hashes of drafts that may already be out. Going by content and not by draft ID, the block
+   * survives a move and ends with any real edit, wherever it was made.
+   */
+  private readonly unconfirmedSends = new Set<string>();
 
   constructor(options: MailServiceOptions) {
     for (const acc of options.accounts) {
@@ -596,6 +601,22 @@ export class MailService {
       );
     }
 
+    if (this.unconfirmedSends.has(latest.contentSha256)) {
+      this.auditStore.record({
+        clientId: principal.clientId,
+        account: config.alias,
+        action: 'send_draft',
+        oldMessageId: draftId,
+        status: 'blocked',
+        details: { reason: 'earlier_send_unconfirmed', verifiedSha256: latest.contentSha256 },
+      });
+      throw new AppError(
+        'SEND_BLOCKED',
+        'An earlier attempt to send this content was not confirmed, so it may already be out. It was not sent again. Check the sent folder and ask the user; to send it anyway, edit the draft and get the new version approved.',
+        409
+      );
+    }
+
     if (config.autoCcSelf) {
       const selfLower = config.email.toLowerCase();
       if (!latest.cc.some((addr) => addr.toLowerCase() === selfLower)) {
@@ -613,6 +634,7 @@ export class MailService {
     } catch (err) {
       // The message may be out, which must stay traceable
       if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') {
+        this.unconfirmedSends.add(latest.contentSha256);
         this.auditStore.record({
           clientId: principal.clientId,
           account: config.alias,

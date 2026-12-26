@@ -83,6 +83,9 @@ export interface MailProvider {
   getDraft(draftId: string): Promise<DraftSnapshot>;
   updateDraft(draftId: string, input: Partial<DraftInput>, autoCcSelf: boolean): Promise<DraftSnapshot>;
   deleteDraft(draftId: string): Promise<void>;
-  /** Resolves only when the message was accepted for at least one recipient. */
+  /**
+   * Resolves only when the message was accepted for at least one recipient. Throws
+   * SEND_RESULT_UNKNOWN when that is unclear; MailService then keeps the same content from being resent.
+   */
   sendDraft(draftId: string): Promise<{ rejectedRecipients: string[] } | void>;
 }

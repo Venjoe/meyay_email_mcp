@@ -40,8 +40,9 @@ test('IMAP accounts accept a trusted receiving server', () => {
     return loadConfig({ ACCOUNTS_CONFIG_PATH: file, CLIENTS_CONFIG_PATH: 'config/clients.example.json' }).accounts[0]!;
   };
   assert.equal((load('mail.test') as { trustedAuthservId?: string }).trustedAuthservId, 'mail.test');
+  assert.equal((load('localhost') as { trustedAuthservId?: string }).trustedAuthservId, 'localhost');
   assert.equal((load() as { trustedAuthservId?: string }).trustedAuthservId, undefined);
-  for (const bad of ['', 'test', '*.mail.test', 'mail.test; x']) assert.throws(() => load(bad), bad);
+  for (const bad of ['', '*.mail.test', 'mail..test', 'mail.test; x']) assert.throws(() => load(bad), bad);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

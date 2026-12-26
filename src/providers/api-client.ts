@@ -6,7 +6,23 @@ const MAX_READ_ATTEMPTS = 3;
 const MAX_RETRY_AFTER_MS = 5_000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 /** Failures to connect at all: the request certainly never reached the server. */
-const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
+const NOT_CONNECTED = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+  // The server's certificate is checked before the request is sent
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'CERT_REVOKED',
+  'CERT_UNTRUSTED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
 /** Google reports throttling as 403 with one of these reasons. */
 const RETRYABLE_CODES = new Set(['rateLimitExceeded', 'userRateLimitExceeded']);
 

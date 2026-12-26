@@ -23,6 +23,7 @@ export interface OutgoingFile {
 
 export interface OutgoingMessage {
   from: string;
+  replyTo?: string[];
   to: string[];
   cc: string[];
   bcc: string[];
@@ -315,6 +316,7 @@ export function buildMime(message: OutgoingMessage): string {
   const ids = (value: string) => (value.match(/<[^<>\s]{1,900}>/g) ?? []).join('\r\n ');
   const headers: Array<[string, string]> = [
     ['From', formatAddresses([message.from])],
+    ['Reply-To', formatAddresses(message.replyTo ?? [])],
     ['To', formatAddresses(message.to)],
     ['Cc', formatAddresses(message.cc)],
     ['Bcc', formatAddresses(message.bcc)],

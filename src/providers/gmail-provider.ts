@@ -48,7 +48,7 @@ import {
   type OutgoingFile,
   type OutgoingMessage,
 } from './mime.js';
-import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, sendResultUnknown, stripHtmlToText } from './shared.js';
+import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, stripHtmlToText } from './shared.js';
 
 const MAX_CONCURRENT_REQUESTS = 4;
 const SUMMARY_HEADERS = ['From', 'To', 'Subject', 'Message-ID'];
@@ -124,8 +124,6 @@ export class GmailProvider implements MailProvider {
   private readonly defaultMaxChars: number;
   private readonly client: MailApiClient;
   private readonly cursors: CursorCodec<ListCursor>;
-  /** Message IDs of drafts that may already be out. Editing a draft gives it a new message ID. */
-  private readonly unconfirmedSends = new Set<string>();
 
   constructor(
     account: GmailOAuthAccountConfig,
@@ -629,22 +627,16 @@ export class GmailProvider implements MailProvider {
   async sendDraft(draftId: string): Promise<void> {
     const draft = await this.loadDraft(draftId);
     const { id, message } = draft;
-    if (this.unconfirmedSends.has(message.id)) throw sendResultUnknown();
-    try {
-      if (!hasHiddenAlternatives(message.payload)) {
-        await this.request('POST', '/drafts/send', { json: { id }, sending: true });
-        return;
-      }
-      const loaded = await this.loadBody(message);
-      const files = await this.downloadFiles(message.id, loaded.files);
-      const reviewed = composeUpdate(this.snapshot(draft, loaded), loaded.payload, files, {}, this.email, false);
-      await this.request('POST', '/drafts/send?uploadType=multipart', {
-        upload: this.mimeUpload({ id, message: { threadId: message.threadId } }, reviewed.message),
-        sending: true,
-      });
-    } catch (err) {
-      if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') this.unconfirmedSends.add(message.id);
-      throw err;
+    if (!hasHiddenAlternatives(message.payload)) {
+      await this.request('POST', '/drafts/send', { json: { id }, sending: true });
+      return;
     }
+    const loaded = await this.loadBody(message);
+    const files = await this.downloadFiles(message.id, loaded.files);
+    const reviewed = composeUpdate(this.snapshot(draft, loaded), loaded.payload, files, {}, this.email, false);
+    await this.request('POST', '/drafts/send?uploadType=multipart', {
+      upload: this.mimeUpload({ id, message: { threadId: message.threadId } }, reviewed.message),
+      sending: true,
+    });
   }
 }

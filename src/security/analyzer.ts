@@ -74,7 +74,7 @@ function domainMatches(domain: string | null, base: string): boolean {
  * Reads the verdicts of the receiving server from the topmost Authentication-Results header. Lower
  * ones and ARC copies come from earlier hops or the sender, so they count neither for nor against.
  *
- * `authservId` is the receiving server's name (its subdomains match too), or null if unknown. Leave
+ * `authservId` is the receiving server's name (its subdomains match too, unless it has no dot), or null if unknown. Leave
  * it out only for services that always add this header themselves, as Microsoft and Gmail do.
  */
 export function parseAuthSignals(headers: MessageHeader[], authservId?: string | null): AuthSignals {
@@ -110,7 +110,9 @@ export function parseAuthSignals(headers: MessageHeader[], authservId?: string |
   // SPF/DKIM alone only authenticate the envelope or signing domain; DMARC and compauth tie the
   // result to the visible From domain.
   const issuer = receiver.match(/^\s*([^\s;()=]+)(?=\s|;|$)/)?.[1] ?? null;
-  const fromReceiver = authservId === undefined || (authservId !== null && domainMatches(issuer, authservId));
+  const isReceiver = (id: string) =>
+    id.includes('.') ? domainMatches(issuer, id) : issuer === id.toLowerCase();
+  const fromReceiver = authservId === undefined || (authservId !== null && isReceiver(authservId));
   const fromDomainVerified = fromReceiver && (dmarc === 'pass' || dmarc === 'bestguesspass' || compauth === 'pass');
 
   return {

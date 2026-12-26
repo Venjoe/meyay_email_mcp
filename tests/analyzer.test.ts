@@ -206,6 +206,9 @@ test('without a known receiving server, authentication results grant no trust', 
   assert.equal(verified('mx.mail.test; dmarc=pass', 'MX.mail.test'), true);
   assert.equal(verified('mx.mail.test 1; dmarc=pass', 'mail.test'), true);
   assert.equal(verified('evilmail.test; dmarc=pass', 'mail.test'), false);
+  // A name without a dot is one host, never a whole top-level domain
+  assert.equal(verified('localhost; dmarc=pass', 'localhost'), true);
+  assert.equal(verified('evil.test; dmarc=pass', 'test'), false);
   assert.equal(verified('dmarc=pass', 'mail.test'), false);
   assert.equal(verified('evil.test; dmarc=pass; x=mail.test', 'mail.test'), false);
   assert.equal(parseAuthSignals([{ name: 'Authentication-Results', value: 'a; dmarc=fail' }], null).dmarc, 'fail');

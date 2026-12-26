@@ -481,10 +481,11 @@ test('token refresh needs a credential for the configured mailbox', async (t) =>
 test('a draft with alternatives the review does not show is sent as reviewed', async (t) => {
   const { provider, drafts, calls, add } = fakeGmail(t);
   const payload = richMail();
-  payload.headers = h({ From: SELF, To: 'a@x.test', Bcc: 'b@x.test', Subject: 'S' });
+  payload.headers = h({ From: SELF, To: 'a@x.test', Bcc: 'b@x.test', 'Reply-To': 'Desk <desk@x.test>', Subject: 'S' });
   drafts.set('r1', add(payload, ['DRAFT']));
   const draft = await provider.getDraft('r1');
   assert.match(draft.body, /<b>html<\/b>/);
+  assert.deepEqual(draft.replyTo, ['desk@x.test']);
   await provider.sendDraft('r1');
 
   const sent = calls.at(-1)!;
@@ -499,9 +500,11 @@ test('a draft with alternatives the review does not show is sent as reviewed', a
   assert.deepEqual(parts.map((p) => p.mimeType), ['text/html', 'image/png', 'application/pdf', 'application/octet-stream']);
   assert.equal(Buffer.from(parts[0]!.body!.data!, 'base64url').toString().replace(/\r\n/g, '\n'), draft.body);
   assert.equal(root.headers!.find((x) => x.name === 'Bcc')?.value, 'b@x.test');
+  assert.equal(root.headers!.find((x) => x.name === 'Reply-To')?.value, 'desk@x.test');
+  assert.deepEqual((await provider.updateDraft('r1', { subject: 'T' }, false)).replyTo, ['desk@x.test']);
 });
 
-test('an unconfirmed Gmail send is reported as unknown and blocked until the draft is edited', async (t) => {
+test('an unconfirmed Gmail send is reported as unknown', async (t) => {
   const { provider, calls, onSend } = fakeGmail(t);
   const sends = () => calls.filter((c) => c.path === '/drafts/send').length;
   const { draftId } = await provider.createDraft({ to: ['a@x.test'], subject: 'S', body: 'x' }, false);
@@ -509,10 +512,6 @@ test('an unconfirmed Gmail send is reported as unknown and blocked until the dra
     throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
   });
   await assert.rejects(() => provider.sendDraft(draftId), hasCode('SEND_RESULT_UNKNOWN'));
-  onSend(() => Response.json({}));
-  await assert.rejects(() => provider.sendDraft(draftId), hasCode('SEND_RESULT_UNKNOWN'));
-  assert.equal(sends(), 1);
-  await provider.updateDraft(draftId, { body: 'y' }, false);
   // Accepted, then the connection broke while the answer was read: that is a success
   onSend(() => new Response(new ReadableStream({ start: (c) => c.error(new TypeError('terminated')) })));
   await provider.sendDraft(draftId);

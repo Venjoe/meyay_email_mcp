@@ -56,7 +56,7 @@ const imapPasswordSchema = z.object({
   credentialKey: z.string().min(1),
   trustedAuthservId: z
     .string()
-    .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i, 'trustedAuthservId must be a host name such as mail.example.com')
+    .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)*$/i, 'trustedAuthservId must be a host name such as mail.example.com')
     .optional(),
   autoCcSelf: z.boolean().default(true),
   dailySendLimit: z.number().int().positive().max(500).default(20),

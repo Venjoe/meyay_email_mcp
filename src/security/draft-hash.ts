@@ -14,6 +14,7 @@ export interface CanonicalDraftPayload {
   revision?: string;
   /** Sender, when it is not the account's own address. */
   from?: string;
+  replyTo?: string[];
 }
 
 function normalizeAddresses(addresses: string[]): string[] {
@@ -43,6 +44,7 @@ export function computeDraftSha256(payload: CanonicalDraftPayload): string {
     // Omitted when absent, which keeps the hashes of existing drafts unchanged
     ...(payload.revision ? { revision: payload.revision } : {}),
     ...(payload.from ? { from: payload.from.trim().toLowerCase() } : {}),
+    ...(payload.replyTo?.length ? { replyTo: normalizeAddresses(payload.replyTo) } : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
 }

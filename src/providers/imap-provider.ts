@@ -48,7 +48,7 @@ import {
   type MailPart,
   type OutgoingFile,
 } from './mime.js';
-import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, sendResultUnknown, stripHtmlToText } from './shared.js';
+import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, stripHtmlToText } from './shared.js';
 
 const DAY_MS = 86_400_000;
 /** Newsletters often start with several KB of styles. */
@@ -161,8 +161,8 @@ export class ImapProvider implements MailProvider {
   private readonly sentCheckDelayMs: number;
   private readonly scanBudgetMs: number;
   private readonly cursors: CursorCodec<ListCursor>;
-  /** Drafts that must not be sent: already out, possibly out, or replaced by a newer version. */
-  private readonly blockedDrafts = new Map<string, 'sent' | 'unknown' | 'replaced'>();
+  /** Drafts that must not be sent: already out, or replaced by a newer version. */
+  private readonly blockedDrafts = new Map<string, 'sent' | 'replaced'>();
 
   constructor(
     account: Pick<ImapPasswordAccountConfig, 'alias' | 'email'>,
@@ -252,15 +252,17 @@ export class ImapProvider implements MailProvider {
 
   async classifyDestination(folder: string): Promise<DestinationClass> {
     const folders = await this.read('list folders', (client) => client.list());
-    // A folder inside Trash or Junk counts as Trash or Junk
+    // A folder inside Trash or Junk counts as Trash or Junk. Trash wins: it needs an extra scope.
+    let result: DestinationClass = 'other';
     let current: ListResponse | undefined = this.findFolder(folders, folder);
     while (current) {
       const kind = classifyFolder(current);
-      if (kind !== 'other') return kind;
+      if (kind === 'trash') return kind;
+      if (kind === 'junk') result = kind;
       const parent: string = current.parentPath;
       current = parent ? folders.find((f) => f.path === parent) : undefined;
     }
-    return 'other';
+    return result;
   }
 
   // -------------------------------------------------------------------------
@@ -668,7 +670,6 @@ export class ImapProvider implements MailProvider {
     const alreadySent = () =>
       new AppError('ALREADY_SENT', 'This draft was already sent. It was not sent again.', 409);
     if (this.blockedDrafts.get(draftId) === 'sent') throw alreadySent();
-    if (this.blockedDrafts.get(draftId) === 'unknown') throw sendResultUnknown();
     if (this.blockedDrafts.get(draftId) === 'replaced') {
       throw new AppError('DRAFT_REPLACED', 'update_draft saved a newer version of this draft. Send that one.', 409);
     }
@@ -686,13 +687,7 @@ export class ImapProvider implements MailProvider {
     const mime = buildMime({ ...message, bcc: [] });
     // Only the files of drafts from other mail programs have been checked so far
     assertMessageFits(mime);
-    let result: { rejectedRecipients: string[] };
-    try {
-      result = await this.session.send({ from: this.email, to: recipients }, mime);
-    } catch (err) {
-      if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') this.blockedDrafts.set(draftId, 'unknown');
-      throw err;
-    }
+    const result = await this.session.send({ from: this.email, to: recipients }, mime);
 
     // The message is out. A failure from here on must not look like a failed sending.
     this.blockedDrafts.set(draftId, 'sent');

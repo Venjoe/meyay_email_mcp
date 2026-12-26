@@ -262,10 +262,10 @@ test('folders: aliases, nesting and destination classes', async (t) => {
 
 test('trash and junk folders are recognized by name when the server does not mark them', async (t) => {
   const { provider } = fakeMailbox(t, {
-    extraFolders: [['Deleted Items'], ['Deleted Items/2025'], ['Deleted Messages'], ['Old'], ['Old/SPAM'], ['Junk Email'], ['Spam reports']],
+    extraFolders: [['Trash/SPAM'], ['Trash/SPAM/Old'], ['Deleted Items'], ['Deleted Items/2025'], ['Deleted Messages'], ['Old'], ['Old/SPAM'], ['Junk Email'], ['Spam reports']],
   });
   const expected = {
-    'Deleted Items': 'trash', 'Deleted Items/2025': 'trash', 'Deleted Messages': 'trash',
+    'Trash/SPAM': 'trash', 'Trash/SPAM/Old': 'trash', 'Deleted Items': 'trash', 'Deleted Items/2025': 'trash', 'Deleted Messages': 'trash',
     'Old/SPAM': 'junk', 'Junk Email': 'junk', Old: 'other', 'Spam reports': 'other',
   };
   for (const [folder, result] of Object.entries(expected)) assert.equal(await provider.classifyDestination(folder), result, folder);
@@ -393,7 +393,7 @@ test('a stored draft is sent as reviewed, without parts the review does not show
   assert.ok(outgoing[0]!.message.includes(Buffer.from('<p>shown</p>').toString('base64')));
 });
 
-test('an unknown result blocks the draft; a refusal does not', async (t) => {
+test('an unknown result is told apart from a refusal', async (t) => {
   const { provider, state, outgoing, folders } = fakeMailbox(t);
   const draft = await provider.createDraft({ to: ['a@x.test'], subject: 's', body: 'x' }, true);
   state.smtp = 'refused';
@@ -401,7 +401,6 @@ test('an unknown result blocks the draft; a refusal does not', async (t) => {
   state.smtp = 'unknown';
   await assert.rejects(() => provider.sendDraft(draft.draftId), hasCode('SEND_RESULT_UNKNOWN'));
   state.smtp = 'partial';
-  await assert.rejects(() => provider.sendDraft(draft.draftId), hasCode('SEND_RESULT_UNKNOWN'));
   assert.equal(outgoing.length, 1);
   assert.equal(folders.get('Draft')!.length, 1);
   // A new version is a deliberate decision and can be sent

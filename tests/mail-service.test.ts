@@ -428,13 +428,33 @@ test('uncertain and partly refused sends are reported and audited', async () => 
   };
   await assert.rejects(send, rejectsWith('SEND_RESULT_UNKNOWN'));
   assert.deepEqual(statuses(), ['error']);
-  provider.sendDraft = async () => ({ rejectedRecipients: ['a@example.org'] });
-  assert.deepEqual((await send()).rejectedRecipients, ['a@example.org']);
-  assert.deepEqual(statuses(), ['error', 'ok']);
+
+  // The same content is not sent again: not on a retry, after an edit that changes nothing, or
+  // under the new ID that the draft gets when it is moved. That costs none of the daily limit.
+  let sends = 0;
+  provider.sendDraft = async () => {
+    sends += 1;
+    return { rejectedRecipients: ['a@example.org'] };
+  };
+  await assert.rejects(send, rejectsWith('SEND_BLOCKED'));
+  await service.updateDraft(user, 'work', draft.draftId, { subject: 'S' });
+  await assert.rejects(send, rejectsWith('SEND_BLOCKED'));
+  const moved = await provider.createDraft({ to: draft.to, cc: draft.cc, subject: 'S', body: 'x' }, false);
+  assert.equal(moved.contentSha256, draft.contentSha256);
+  await assert.rejects(() => service.sendDraft(user, 'work', moved.draftId, moved.contentSha256), rejectsWith('SEND_BLOCKED'));
+  for (let i = 0; i < 5; i += 1) await assert.rejects(send, rejectsWith('SEND_BLOCKED'));
+  assert.equal(sends, 0);
+  assert.deepEqual(statuses(), ['error', ...Array(8).fill('blocked')]);
+
+  // An edit made anywhere, such as in Outlook, makes it a new decision
+  const edited = await provider.updateDraft(draft.draftId, { body: 'y' }, false);
+  const sendEdited = () => service.sendDraft(user, 'work', draft.draftId, edited.contentSha256);
+  assert.deepEqual((await sendEdited()).rejectedRecipients, ['a@example.org']);
+  assert.equal(statuses().at(-1), 'ok');
 
   // The uncertain one counts towards the daily limit of 5, as it may have been delivered
-  for (let i = 0; i < 3; i += 1) await send();
-  await assert.rejects(send, rejectsWith('DAILY_SEND_LIMIT_REACHED'));
+  for (let i = 0; i < 3; i += 1) await sendEdited();
+  await assert.rejects(sendEdited, rejectsWith('DAILY_SEND_LIMIT_REACHED'));
   db.close();
 });
 

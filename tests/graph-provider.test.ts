@@ -245,18 +245,17 @@ test('writes and sends are never retried', async (t) => {
   const calls = stubGraph(t, (key) => (key.startsWith('GET') ? { id: 'm', parentFolderId: 'f', isDraft: true } : fail()));
   const provider = makeProvider();
   const writes = () => calls.filter((c) => !c.key.startsWith('GET')).length;
-  // An unconfirmed send blocks its draft, so each run sends another one
-  const run = async (draftId: string) => {
-    await assert.rejects(() => provider.sendDraft(draftId));
+  const run = async () => {
+    await assert.rejects(() => provider.sendDraft('d'));
     await assert.rejects(() => provider.moveMessage('m', 'archive'));
     await assert.rejects(() => provider.deleteDraft('d'));
   };
-  await run('d1');
+  await run();
   assert.equal(writes(), 3);
   fail = () => {
     throw new TypeError('fetch failed');
   };
-  await run('d2');
+  await run();
   assert.equal(writes(), 6);
   assert.ok(logs.every((l) => JSON.parse(l).willRetry === false));
 });
@@ -409,36 +408,34 @@ test('a draft shows its real sender, and a different sender changes the hash', a
   assert.notEqual(other.contentSha256, plain.contentSha256);
 });
 
-test('an unconfirmed send is reported as unknown and blocked until the draft is edited', async (t) => {
+test('an unconfirmed send is reported as unknown, a certain failure is not', async (t) => {
   captureLogs(t);
   const lost = (code: string) => (): Response => {
     throw new TypeError('fetch failed', { cause: { code } });
   };
   let answer = lost('UND_ERR_SOCKET');
-  let sends = 0;
-  stubGraph(t, (key) => {
-    if (!key.endsWith('/send')) return { id: 'd', isDraft: true };
-    sends += 1;
-    return answer();
-  });
+  stubGraph(t, () => answer());
   const provider = makeProvider();
   await assert.rejects(() => provider.sendDraft('d'), hasCode('SEND_RESULT_UNKNOWN'));
-  answer = () => new Response(null, { status: 202 });
-  await assert.rejects(() => provider.sendDraft('d'), hasCode('SEND_RESULT_UNKNOWN'));
-  assert.equal(sends, 1);
-  await provider.updateDraft('d', { subject: 'new' }, false);
-  await provider.sendDraft('d');
-  assert.equal(sends, 2);
-
   // The server may have acted before it, or a gateway in front of it, reported an error
   answer = () => graphError(504);
-  await assert.rejects(() => makeProvider().sendDraft('d'), hasCode('SEND_RESULT_UNKNOWN'));
+  await assert.rejects(() => provider.sendDraft('d'), hasCode('SEND_RESULT_UNKNOWN'));
 
-  // Refused, or never connected: certainly not sent, so trying again is fine
-  for (const failure of [() => graphError(403), () => graphError(429), lost('ECONNREFUSED'), lost('ENOTFOUND')]) {
+  // Refused, or never connected: certainly not sent
+  const notConnected = ['ECONNREFUSED', 'ENOTFOUND', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID'];
+  for (const failure of [() => graphError(403), () => graphError(429), ...notConnected.map(lost)]) {
     answer = failure;
     await assert.rejects(() => provider.sendDraft('d'), hasCode('GRAPH_API_ERROR'));
   }
-  answer = () => new Response(null, { status: 202 });
-  await provider.sendDraft('d');
+});
+
+test('a draft shows where replies go, and that is part of the hash', async (t) => {
+  let replyTo: object[] = [];
+  stubGraph(t, () => ({ id: 'd', isDraft: true, body: { contentType: 'text', content: 'x' }, replyTo }));
+  const plain = await makeProvider().getDraft('d');
+  assert.equal(plain.replyTo, undefined);
+  replyTo = [{ emailAddress: { address: 'other@x.test' } }];
+  const redirected = await makeProvider().getDraft('d');
+  assert.deepEqual(redirected.replyTo, ['other@x.test']);
+  assert.notEqual(redirected.contentSha256, plain.contentSha256);
 });

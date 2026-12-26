@@ -105,8 +105,10 @@ export function toDraftSnapshot(
   meta: { account: string; email: string; draftId: string; revision: string }
 ): DraftSnapshot {
   const { payload, text, html, files } = draft;
+  const replyTo = addressesOf(payload, 'Reply-To');
   const content = {
     account: meta.account,
+    ...(replyTo.length > 0 ? { replyTo } : {}),
     to: addressesOf(payload, 'To'),
     cc: addressesOf(payload, 'Cc'),
     bcc: addressesOf(payload, 'Bcc'),
@@ -240,6 +242,7 @@ export function composeUpdate(
     autoCcApplied: cc.applied,
     message: {
       from: existing.from,
+      replyTo: existing.replyTo,
       to: input.to ?? existing.to,
       cc: cc.list,
       bcc: input.bcc ?? existing.bcc,

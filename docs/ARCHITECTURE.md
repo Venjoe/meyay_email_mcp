@@ -49,8 +49,8 @@ All Microsoft mailboxes share a single `GraphMailProvider` implementation behind
 - `ImapProvider` covers Yahoo and other servers with `MOVE` and `UIDPLUS`. `ImapSession` keeps one connection per mailbox, runs operations one at a time, closes it after a minute without use, and repeats only reads after a lost connection.
 - IMAP message IDs hold folder, UIDVALIDITY and UID, so an outdated ID is reported as not found instead of reaching another message. Stored messages never change in IMAP, so the draft ID itself is part of the draft hash.
 - SMTP sending rebuilds the message from the reviewed snapshot. Gmail drafts with alternative versions of the body, which the snapshot does not show, are rebuilt the same way.
-- A send without a clear answer (a connection lost after the hand-over, or an HTTP 5xx) gives `SEND_RESULT_UNKNOWN` with every provider: it is audited as an error, counts towards the daily limit, is never repeated, and the draft stays blocked until it is edited or the server restarts.
-- Graph drafts can name another sender (`from`). The snapshot shows it, and it is part of the draft hash when it differs from the account's address.
+- A send without a clear answer (a connection lost after the hand-over, or an HTTP 5xx) gives `SEND_RESULT_UNKNOWN` with every provider: it is audited as an error, counts towards the daily limit, is never repeated, and the same content is refused (`SEND_BLOCKED`) until the draft is edited or the server restarts. `MailService` keeps this block by content hash, so moving the draft does not lift it.
+- Graph drafts can name another sender (`from`). The snapshot shows it, and it is part of the draft hash when it differs from the account's address. The same goes for `Reply-To` addresses, with every provider.
 - `src/providers/compose.ts` holds the reply, forward and draft rules that Gmail and IMAP share.
 - Other mailboxes can be added with another `MailProvider` implementation.
 
