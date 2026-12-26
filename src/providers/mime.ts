@@ -107,12 +107,13 @@ export function decodeHeaderWords(value: string): string {
  * a display name that looks like an address is never mistaken for the real one.
  * `onUnsupported` is called when the header may hold an address that is not returned, such as
  * "a b"@example.com: every entry has to have one @ outside quotes and comments if it is
- * returned, and none if it is not.
+ * returned, and none if it is not. Nor may a returned one need its quotes, as in " a"@example.com.
  */
 export function parseAddressList(header: string, onUnsupported?: () => void): MailAddress[] {
   const result: MailAddress[] = [];
   let name = '';
   let ats = 0;
+  let quoted = false;
   let unsupported = false;
   let angle: string | null = null;
   let inAngle = false;
@@ -124,13 +125,14 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
   const flush = () => {
     const address = (angle ?? name).trim();
     const found = /^[^\s@<>]+@[^\s@<>]+$/.test(address);
-    if (ats !== (found ? 1 : 0)) unsupported = true;
+    if (ats !== (found ? 1 : 0) || (found && angle === null && quoted)) unsupported = true;
     if (found) {
       const display = angle === null ? '' : decodeHeaderWords(name).replace(/\s+/g, ' ').trim();
       result.push(display ? { address, name: display } : { address });
     }
     name = '';
     ats = 0;
+    quoted = false;
     angle = null;
   };
 
@@ -152,8 +154,10 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
         i += 1;
         angle += header.charAt(i);
       } else if (c === '"') inAngleQuote = !inAngleQuote;
-    } else if (c === '"') inQuote = !inQuote;
-    else if (inQuote) name += c;
+    } else if (c === '"') {
+      inQuote = !inQuote;
+      quoted = true;
+    } else if (inQuote) name += c;
     // An IP address as the domain, as in a@[IPv6:2001:db8::1]
     else if (inLiteral || (c === '[' && name.trimEnd().endsWith('@'))) {
       inLiteral = c !== ']';
@@ -165,8 +169,10 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
       angle = '';
     } else if (c === ',' || c === ';') flush();
     // A colon ends a group name, as in "undisclosed-recipients:;"
-    else if (c === ':') name = '';
-    else name += c;
+    else if (c === ':') {
+      name = '';
+      quoted = false;
+    } else name += c;
   }
   flush();
   // An unfinished quote or comment may hide the rest

@@ -548,11 +548,18 @@ test('a draft with an address that cannot be shown and kept is refused', async (
     ['Cc', 'ok@x.test, "hidden, b@x.test'],
     ['Cc', '<a(note@x.test>, ok@x.test'],
     ['Cc', '"ok@x.test", "hidden box"@x.test'],
+    ['Cc', '" ok"@x.test'],
+    ['Cc', '"ok" (note) @x.test'],
     ['Bcc', 'j@bücher.test'],
   ] as const) {
     drafts.set('r1', add(textPart('x', { ...headers, [name]: value }), ['DRAFT']));
     await assert.rejects(() => provider.getDraft('r1'), hasCode('UNSUPPORTED_ADDRESS'), value);
   }
+  // A repeated header is shown as a whole
+  const twice = textPart('x', { ...headers, Cc: 'c@x.test' });
+  twice.headers!.push({ name: 'CC', value: 'Desk <d@x.test>' });
+  drafts.set('r1', add(twice, ['DRAFT']));
+  assert.deepEqual((await provider.getDraft('r1')).cc, ['c@x.test', 'd@x.test']);
   // Unfinished input is no address, so it hides nothing
   drafts.set('r1', add(textPart('x', { ...headers, To: '"Team @ Work": a@x.test, bob;', Cc: 'Desk <c(note >)@x.test>, d@x.test (at @ work)', Bcc: '"Doe, <J>" <j@x.test>' }), ['DRAFT']));
   const draft = await provider.getDraft('r1');

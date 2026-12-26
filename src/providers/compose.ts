@@ -121,7 +121,9 @@ function draftAddresses(payload: MailPart | undefined, name: string): string[] {
       422
     );
   };
-  const addresses = parseAddressList(headerOf(payload, name), refuse).map((a) => a.address);
+  // Mail servers may act on every copy of a repeated header
+  const copies = (payload?.headers ?? []).filter((h) => h.name?.toLowerCase() === name.toLowerCase());
+  const addresses = copies.flatMap((h) => parseAddressList(h.value ?? '', refuse).map((a) => a.address));
   // Such as a@[192.0.2.1], which could not be written back
   if (!addresses.every(isSupportedAddress)) refuse();
   return addresses;
