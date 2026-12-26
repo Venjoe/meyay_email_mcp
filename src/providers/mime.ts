@@ -258,8 +258,8 @@ export function readBody(part: MailPart | undefined): { text?: string; html?: st
 // Writing
 // ---------------------------------------------------------------------------
 
-/** Header values must never contain line breaks: they could add recipients or other headers. */
-function singleLine(value: string): string {
+/** Header text as it is sent. Line breaks in it could add recipients or other headers. */
+export function singleLine(value: string): string {
   return value.replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
 }
 

@@ -638,3 +638,54 @@ test('a move waits for a send under way, so that an unconfirmed draft stays bloc
   );
   db.close();
 });
+
+test('updating a draft that could not be read after an unconfirmed send keeps the block on its content', async () => {
+  const { db, provider, service } = setup(undefined, { dailySendLimit: 20 });
+  const user = principal(['draft:write', 'draft:send']);
+  const { getDraft, updateDraft } = provider;
+  const offline = async () => {
+    throw new Error('offline');
+  };
+  for (const newId of [false, true]) {
+    const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: `S ${newId}`, body: 'reviewed' });
+    let sends = 0;
+    provider.sendDraft = async (id) => {
+      sends += 1;
+      if (sends > 1) return;
+      await updateDraft(id, { body: 'slipped in' }, false);
+      provider.getDraft = offline;
+      throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
+    };
+    await assert.rejects(() => service.sendDraft(user, 'work', draft.draftId, draft.contentSha256), rejectsWith('SEND_RESULT_UNKNOWN'));
+
+    // Without knowing what may be out, nothing is changed
+    await assert.rejects(() => service.updateDraft(user, 'work', draft.draftId, { body: 'edit' }), /offline/);
+    assert.equal((await getDraft(draft.draftId)).body, 'slipped in');
+
+    // Like IMAP, give every saved version a new ID
+    const idOf = (id: string) => id.replace(/\++$/, '');
+    provider.getDraft = async (id) => ({ ...(await getDraft(idOf(id))), draftId: id });
+    provider.updateDraft = async (id, input, cc) => ({
+      ...(await updateDraft(idOf(id), input, cc)),
+      draftId: newId ? `${id}+` : id,
+    });
+    const send = (d: typeof draft) => service.sendDraft(user, 'work', d.draftId, d.contentSha256);
+    const saved = await service.updateDraft(user, 'work', draft.draftId, {});
+    await assert.rejects(() => send(saved), rejectsWith('SEND_BLOCKED'));
+    const edited = await service.updateDraft(user, 'work', saved.draftId, { body: 'a new decision' });
+    assert.equal((await send(edited)).ok, true);
+    Object.assign(provider, { getDraft, updateDraft });
+  }
+
+  // A real edit as the first step after the failure is a new decision at once
+  const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'x' });
+  provider.sendDraft = async () => {
+    provider.getDraft = offline;
+    throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
+  };
+  await assert.rejects(() => service.sendDraft(user, 'work', draft.draftId, draft.contentSha256), rejectsWith('SEND_RESULT_UNKNOWN'));
+  Object.assign(provider, { getDraft, sendDraft: async () => undefined });
+  const edited = await service.updateDraft(user, 'work', draft.draftId, { body: 'y' });
+  assert.equal((await service.sendDraft(user, 'work', draft.draftId, edited.contentSha256)).ok, true);
+  db.close();
+});

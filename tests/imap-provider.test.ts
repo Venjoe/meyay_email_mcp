@@ -413,7 +413,7 @@ test('an unknown result is told apart from a refusal', async (t) => {
 
 test('saving a foreign draft unchanged does not make it another mail', async (t) => {
   const { provider, outgoing, add } = fakeMailbox(t);
-  const raw = `From: alias@x.test\r\nTo: a@x.test\r\nCc: ${SELF}\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n--b\r\nContent-Type: message/x-odd; name="f"\r\nContent-Disposition: attachment; filename*=UTF-8''a%2Fb.txt\r\n\r\nx\r\n--b--`;
+  const raw = `From: alias@x.test\r\nTo: a@x.test\r\nCc: ${SELF}\r\nSubject: folded\r\n\tsubject\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n--b\r\nContent-Type: message/x-odd; name="f"\r\nContent-Disposition: attachment; filename*=UTF-8''a%2Fb.txt\r\n\r\nx\r\n--b--`;
   const draft = await provider.getDraft(add('Draft', raw));
   // Mail always goes out under the account's own address, so that is what the review shows
   assert.equal(draft.from, SELF);

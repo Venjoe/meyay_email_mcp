@@ -508,9 +508,13 @@ export class MailService {
   ): Promise<DraftSnapshot> {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    const draft = await this.draftLock.run(config.alias, () =>
-      provider.updateDraft(draftId, input, config.autoCcSelf)
-    );
+    const draft = await this.draftLock.run(config.alias, async () => {
+      // Afterwards it is too late to tell what may be out
+      if (this.unreadUnconfirmedDrafts.has(`${config.alias} ${draftId}`)) {
+        this.blockUnreadDraft(config, draftId, await provider.getDraft(draftId));
+      }
+      return provider.updateDraft(draftId, input, config.autoCcSelf);
+    });
     this.draftStore.upsert({
       account: config.alias,
       draftId: draft.draftId,
@@ -567,6 +571,13 @@ export class MailService {
     );
   }
 
+  /** What was sent may not be what was read before, so the first content seen since then counts. */
+  private blockUnreadDraft(config: AccountConfig, draftId: string, current: DraftSnapshot): void {
+    if (this.unreadUnconfirmedDrafts.delete(`${config.alias} ${draftId}`)) {
+      this.unconfirmedSends.add(computeSendFingerprint(current));
+    }
+  }
+
   private async verifyAndSendDraft(
     principal: ClientPrincipal,
     config: AccountConfig,
@@ -596,9 +607,7 @@ export class MailService {
     }
 
     const fingerprint = computeSendFingerprint(latest);
-    const draftKey = `${config.alias} ${latest.draftId}`;
-    // What was sent may not be what was read before, so the first content seen since then counts
-    if (this.unreadUnconfirmedDrafts.delete(draftKey)) this.unconfirmedSends.add(fingerprint);
+    this.blockUnreadDraft(config, draftId, latest);
     if (this.unconfirmedSends.has(fingerprint)) {
       this.auditStore.record({
         clientId: principal.clientId,
@@ -664,7 +673,7 @@ export class MailService {
         // An edit made elsewhere just before the sending may have gone out instead
         const current = await provider.getDraft(draftId).catch(() => null);
         if (current) this.unconfirmedSends.add(computeSendFingerprint(current));
-        else this.unreadUnconfirmedDrafts.add(draftKey);
+        else this.unreadUnconfirmedDrafts.add(`${config.alias} ${draftId}`);
       }
       throw err;
     }
