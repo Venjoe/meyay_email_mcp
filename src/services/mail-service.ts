@@ -59,15 +59,13 @@ export class MailService {
   private readonly maxBatchSize: number;
   private readonly maxAttachmentBytes: number;
   private readonly defaultDailySendLimit: number;
-  /** Serializes moves and draft edits, deletes, and sends per account (see sendDraft). */
+  /** Serializes draft edits, deletes, and sends per account (see sendDraft). */
   private readonly draftLock = new KeyedLock();
   /**
    * Fingerprints of mail that may already be out. Going by content and not by draft ID, the block
    * survives a move and ends with any real edit, wherever it was made.
    */
   private readonly unconfirmedSends = new Set<string>();
-  /** Drafts whose content was not read again after an unconfirmed send: draft ID to account alias. */
-  private readonly unreadUnconfirmedDrafts = new Map<string, string>();
 
   constructor(options: MailServiceOptions) {
     for (const acc of options.accounts) {
@@ -193,13 +191,6 @@ export class MailService {
     return results;
   }
 
-  private async move(config: AccountConfig, provider: MailProvider, messageId: string, folder: string): Promise<MoveResult> {
-    return this.draftLock.run(config.alias, async () => {
-      await this.blockUnreadDrafts(config, provider);
-      return provider.moveMessage(messageId, folder);
-    });
-  }
-
   /** Single policy gate for every operation that changes a message's folder, including undo. */
   private async enforceMovePolicy(
     principal: ClientPrincipal,
@@ -286,7 +277,7 @@ export class MailService {
       action: 'move_message',
     });
 
-    const moved = await this.move(config, provider, messageId, destinationFolder);
+    const moved = await provider.moveMessage(messageId, destinationFolder);
     const audit = this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,
@@ -364,7 +355,7 @@ export class MailService {
       action: 'delete_message_to_trash',
     });
 
-    const moved = await this.move(config, provider, messageId, 'trash');
+    const moved = await provider.moveMessage(messageId, 'trash');
     const audit = this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,
@@ -492,10 +483,7 @@ export class MailService {
 
   async getDraft(principal: ClientPrincipal, accountAlias: string, draftId: string): Promise<DraftSnapshot> {
     assertScope(principal, 'mail:read');
-    const { config, provider } = this.resolveAccount(principal, accountAlias);
-    if ([...this.unreadUnconfirmedDrafts.values()].includes(config.alias)) {
-      await this.draftLock.run(config.alias, () => this.blockUnreadDrafts(config, provider));
-    }
+    const { provider } = this.resolveAccount(principal, accountAlias);
     return provider.getDraft(draftId);
   }
 
@@ -507,10 +495,9 @@ export class MailService {
   ): Promise<DraftSnapshot> {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    const draft = await this.draftLock.run(config.alias, async () => {
-      await this.blockUnreadDrafts(config, provider);
-      return provider.updateDraft(draftId, input, config.autoCcSelf);
-    });
+    const draft = await this.draftLock.run(config.alias, () =>
+      provider.updateDraft(draftId, input, config.autoCcSelf)
+    );
     this.draftStore.upsert({
       account: config.alias,
       draftId: draft.draftId,
@@ -533,10 +520,7 @@ export class MailService {
   async deleteDraft(principal: ClientPrincipal, accountAlias: string, draftId: string): Promise<{ ok: true }> {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    await this.draftLock.run(config.alias, async () => {
-      await this.blockUnreadDrafts(config, provider);
-      await provider.deleteDraft(draftId);
-    });
+    await this.draftLock.run(config.alias, () => provider.deleteDraft(draftId));
     this.draftStore.remove(config.alias, draftId);
     this.auditStore.record({
       clientId: principal.clientId,
@@ -570,27 +554,6 @@ export class MailService {
     );
   }
 
-  /**
-   * What was sent may not be what was read before, so the first content seen since then counts.
-   * Runs before drafts are read, changed or moved: afterwards it is too late to tell what may be
-   * out. All drafts of the account are looked at, since one draft can have several IDs.
-   */
-  private async blockUnreadDrafts(config: AccountConfig, provider: MailProvider): Promise<void> {
-    for (const [draftId, alias] of this.unreadUnconfirmedDrafts) {
-      if (alias !== config.alias) continue;
-      try {
-        this.unconfirmedSends.add(computeSendFingerprint(await provider.getDraft(draftId)));
-      } catch (err) {
-        const status = err instanceof AppError ? err.statusCode : 0;
-        // The server refuses to handle this draft, so it cannot be sent as it is
-        if (status === 422) continue;
-        // Anything but a draft that is gone may be over soon
-        if (![400, 404, 410].includes(status)) throw err;
-      }
-      this.unreadUnconfirmedDrafts.delete(draftId);
-    }
-  }
-
   private async verifyAndSendDraft(
     principal: ClientPrincipal,
     config: AccountConfig,
@@ -598,7 +561,6 @@ export class MailService {
     draftId: string,
     expectedSha256: string
   ): Promise<SendResult> {
-    await this.blockUnreadDrafts(config, provider);
     const latest = await provider.getDraft(draftId);
     if (latest.contentSha256.toLowerCase() !== expectedSha256.trim().toLowerCase()) {
       this.auditStore.record({
@@ -683,9 +645,10 @@ export class MailService {
           status: 'error',
           details: { reason: 'send_result_unknown', verifiedSha256: latest.contentSha256 },
         });
-        // An edit made elsewhere just before the sending may have gone out instead
-        this.unreadUnconfirmedDrafts.set(latest.draftId, config.alias);
-        await this.blockUnreadDrafts(config, provider).catch(() => undefined);
+        // An edit made elsewhere just before the sending may have gone out instead. If the draft
+        // cannot be read now, only the approved content is blocked.
+        const current = await provider.getDraft(draftId).catch(() => null);
+        if (current) this.unconfirmedSends.add(computeSendFingerprint(current));
       }
       throw err;
     }
@@ -831,7 +794,7 @@ export class MailService {
       destinationClass,
       { overrideWhitelist: Boolean(options?.overrideWhitelist), action: 'undo_move' }
     );
-    const moved = await this.move(config, provider, record.newMessageId, record.fromFolder);
+    const moved = await provider.moveMessage(record.newMessageId, record.fromFolder);
     const undoAudit = this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,
