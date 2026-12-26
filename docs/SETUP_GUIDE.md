@@ -32,7 +32,7 @@ tailscale status
 
 ```bash
 mkdir -p ~/services && cd ~/services
-git clone <repository-url> meyay_email_mcp
+git clone https://github.com/Venjoe/meyay_email_mcp.git
 cd meyay_email_mcp
 
 mkdir -p certs data

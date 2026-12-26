@@ -43,7 +43,7 @@ Status: early development, not released yet.
 ## Quick Start
 
 ```bash
-git clone <repository-url> meyay_email_mcp
+git clone https://github.com/Venjoe/meyay_email_mcp.git
 cd meyay_email_mcp
 
 # 1. Install and test locally

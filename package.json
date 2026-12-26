@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "description": "Self-hosted multi-mailbox email MCP server (Microsoft Graph, Gmail, IMAP/SMTP) with RBAC, allowlist/blocklist, deterministic spam/phishing analysis, audit rollback, and strict draft-then-send separation.",
   "license": "MIT",
+  "author": "Venjoe",
+  "homepage": "https://github.com/Venjoe/meyay_email_mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Venjoe/meyay_email_mcp.git"
+  },
+  "bugs": "https://github.com/Venjoe/meyay_email_mcp/issues",
   "type": "module",
   "bin": {
     "email-mcp-admin": "dist/cli/admin.js"
