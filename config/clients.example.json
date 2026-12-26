@@ -1,0 +1,77 @@
+{
+  "clients": [
+    {
+      "clientId": "triage-bot",
+      "description": "Automated inbox triage and anti-spam bot (cannot trash, draft, or send)",
+      "tokenSha256": "REPLACE_WITH_OUTPUT_OF_npm_run_generate_token",
+      "accounts": ["work", "hotmail"],
+      "scopes": [
+        "mail:read",
+        "mail:analyze",
+        "mail:move",
+        "mail:update",
+        "policy:read",
+        "audit:read"
+      ]
+    },
+    {
+      "clientId": "assistant-agent",
+      "description": "Daily assistant agent (read, analyze, organize, soft-trash, and create drafts only; cannot send)",
+      "tokenSha256": "REPLACE_WITH_OUTPUT_OF_npm_run_generate_token",
+      "accounts": ["work", "hotmail"],
+      "scopes": [
+        "mail:read",
+        "mail:analyze",
+        "mail:move",
+        "mail:trash",
+        "mail:update",
+        "draft:write",
+        "policy:read",
+        "audit:read",
+        "audit:undo"
+      ]
+    },
+    {
+      "clientId": "approved-sender",
+      "description": "High-privilege human-approved sender (only used after explicit draft approval and SHA-256 verification)",
+      "tokenSha256": "REPLACE_WITH_OUTPUT_OF_npm_run_generate_token",
+      "accounts": ["work", "hotmail"],
+      "scopes": [
+        "mail:read",
+        "draft:write",
+        "draft:send",
+        "audit:read"
+      ]
+    },
+    {
+      "clientId": "policy-admin",
+      "description": "Admin token for managing allowlist/blocklist and overriding whitelist move protection",
+      "tokenSha256": "REPLACE_WITH_OUTPUT_OF_npm_run_generate_token",
+      "accounts": ["*"],
+      "scopes": [
+        "mail:read",
+        "mail:analyze",
+        "mail:move",
+        "mail:trash",
+        "mail:move:override_whitelist",
+        "mail:update",
+        "policy:read",
+        "policy:write",
+        "audit:read",
+        "audit:undo"
+      ]
+    },
+    {
+      "clientId": "security-auditor",
+      "description": "Read-only phishing and spam audit bot",
+      "tokenSha256": "REPLACE_WITH_OUTPUT_OF_npm_run_generate_token",
+      "accounts": ["*"],
+      "scopes": [
+        "mail:read",
+        "mail:analyze",
+        "policy:read",
+        "audit:read"
+      ]
+    }
+  ]
+}

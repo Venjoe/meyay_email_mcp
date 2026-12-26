@@ -1,0 +1,463 @@
+import { AppError } from '../src/types.js';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AuditStore } from '../src/db/audit-store.js';
+import { openDatabase } from '../src/db/database.js';
+import { DraftStore } from '../src/db/draft-store.js';
+import { PolicyStore } from '../src/db/policy-store.js';
+import { classifyFolderAlias, type MailProvider } from '../src/providers/mail-provider.js';
+import { computeDraftSha256 } from '../src/security/draft-hash.js';
+import { MailService } from '../src/services/mail-service.js';
+import type { AccountConfig, ClientPrincipal, DraftSnapshot, MessageDetail, PermissionScope } from '../src/types.js';
+
+function createFakeProvider(messages: Map<string, MessageDetail>): MailProvider & {
+  sentDraftIds: string[];
+  movedCalls: Array<{ messageId: string; destination: string }>;
+} {
+  const drafts = new Map<string, DraftSnapshot>();
+  const sentDraftIds: string[] = [];
+  const movedCalls: Array<{ messageId: string; destination: string }> = [];
+  let seq = 1;
+
+  return {
+    accountAlias: 'work',
+    email: 'owner@work.example',
+    providerType: 'graph_app_cert',
+    sentDraftIds,
+    movedCalls,
+    async healthCheck() {
+      return { ok: true, detail: 'ok' };
+    },
+    async listFolders() {
+      return [];
+    },
+    async listMessages() {
+      return { messages: [], nextCursor: null };
+    },
+    async getMessage(id) {
+      const m = messages.get(id);
+      if (!m) throw new Error(`Missing message ${id}`);
+      return m;
+    },
+    async getAttachment() {
+      throw new Error('not implemented');
+    },
+    async classifyDestination(folder) {
+      if (folder === 'JUNK-ID') return 'junk';
+      if (folder === 'TRASH-ID') return 'trash';
+      return classifyFolderAlias(folder) ?? 'other';
+    },
+    async moveMessage(messageId, destination) {
+      const newId = `${messageId}-moved-${seq++}`;
+      movedCalls.push({ messageId, destination });
+      const existing = messages.get(messageId);
+      const fromFolderId = existing?.parentFolderId ?? 'inbox';
+      if (existing) {
+        messages.set(newId, { ...existing, id: newId, parentFolderId: destination });
+      }
+      return {
+        oldMessageId: messageId,
+        newMessageId: newId,
+        fromFolderId,
+        toFolderId: destination,
+        destination,
+      };
+    },
+    async updateMessage() {},
+    async createDraft(input, autoCcSelf) {
+      const draftId = `draft-${seq++}`;
+      const cc = [...(input.cc ?? [])];
+      let autoCcApplied = false;
+      if (autoCcSelf && !cc.includes('owner@work.example')) {
+        cc.push('owner@work.example');
+        autoCcApplied = true;
+      }
+      const snap: DraftSnapshot = {
+        draftId,
+        account: 'work',
+        from: 'owner@work.example',
+        to: input.to,
+        cc,
+        bcc: input.bcc ?? [],
+        subject: input.subject,
+        body: input.body,
+        bodyType: input.bodyType ?? 'text',
+        attachments: [],
+        autoCcApplied,
+        contentSha256: computeDraftSha256({
+          account: 'work',
+          to: input.to,
+          cc,
+          bcc: input.bcc ?? [],
+          subject: input.subject,
+          bodyType: input.bodyType ?? 'text',
+          body: input.body,
+          attachments: [],
+        }),
+      };
+      drafts.set(draftId, snap);
+      return snap;
+    },
+    async createReplyDraft() {
+      throw new Error('not implemented');
+    },
+    async createForwardDraft() {
+      throw new Error('not implemented');
+    },
+    async getDraft(id) {
+      const d = drafts.get(id);
+      if (!d) throw new Error(`Missing draft ${id}`);
+      return d;
+    },
+    async updateDraft(id, input) {
+      const existing = drafts.get(id)!;
+      const updated = {
+        ...existing,
+        ...input,
+      };
+      updated.contentSha256 = computeDraftSha256({
+        account: 'work',
+        to: updated.to,
+        cc: updated.cc,
+        bcc: updated.bcc,
+        subject: updated.subject,
+        bodyType: updated.bodyType,
+        body: updated.body,
+        attachments: updated.attachments,
+      });
+      drafts.set(id, updated);
+      return updated;
+    },
+    async deleteDraft(id) {
+      drafts.delete(id);
+    },
+    async sendDraft(id) {
+      sentDraftIds.push(id);
+    },
+  };
+}
+
+function setup(authResults = 'spf=pass dkim=pass dmarc=pass') {
+  const db = openDatabase(':memory:');
+  const policyStore = new PolicyStore(db);
+  const auditStore = new AuditStore(db);
+  const draftStore = new DraftStore(db);
+
+  const messages = new Map<string, MessageDetail>([
+    [
+      'm-safe',
+      {
+        id: 'm-safe',
+        subject: 'Invoice',
+        from: { address: 'accounts@trusted.com' },
+        to: [{ address: 'owner@work.example' }],
+        cc: [],
+        bcc: [],
+        replyTo: [],
+        receivedAt: '2026-12-21T00:00:00Z',
+        isRead: false,
+        isDraft: false,
+        hasAttachments: false,
+        flagStatus: 'notFlagged',
+        categories: [],
+        parentFolderId: 'inbox',
+        bodyPreview: '',
+        bodyFormat: 'text',
+        body: 'Invoice body',
+        bodyTruncated: false,
+        attachments: [],
+        internetMessageHeaders: [{ name: 'Authentication-Results', value: authResults }],
+        untrustedContentNotice: 'notice',
+      },
+    ],
+    [
+      'm-spoof',
+      {
+        id: 'm-spoof',
+        subject: 'Urgent wire',
+        from: { address: 'accounts@trusted.com' },
+        to: [{ address: 'owner@work.example' }],
+        cc: [],
+        bcc: [],
+        replyTo: [],
+        receivedAt: '2026-12-21T00:00:00Z',
+        isRead: false,
+        isDraft: false,
+        hasAttachments: false,
+        flagStatus: 'notFlagged',
+        categories: [],
+        parentFolderId: 'inbox',
+        bodyPreview: '',
+        bodyFormat: 'text',
+        body: 'Wire body',
+        bodyTruncated: false,
+        attachments: [],
+        internetMessageHeaders: [{ name: 'Authentication-Results', value: 'spf=fail dkim=fail dmarc=fail' }],
+        untrustedContentNotice: 'notice',
+      },
+    ],
+  ]);
+
+  const provider = createFakeProvider(messages);
+  const accounts: AccountConfig[] = [
+    {
+      alias: 'work',
+      email: 'owner@work.example',
+      displayName: 'Owner',
+      provider: 'graph_app_cert',
+      tenantId: 't',
+      clientId: 'c',
+      certThumbprint: 'th',
+      privateKeyPath: '/dev/null',
+      autoCcSelf: true,
+      dailySendLimit: 5,
+      enabled: true,
+    },
+  ];
+
+  const service = new MailService({
+    accounts,
+    providers: new Map([['work', provider]]),
+    policyStore,
+    auditStore,
+    draftStore,
+    maxBatchSize: 10,
+    maxAttachmentBytes: 1024,
+    defaultDailySendLimit: 5,
+  });
+
+  return { db, policyStore, auditStore, provider, service };
+}
+
+test('protects verified allowlisted sender on move to junk, allows moving spoofed sender, and supports undo', async () => {
+  const { db, policyStore, provider, service } = setup();
+  policyStore.addRule({
+    listType: 'allowlist',
+    accountScope: 'global',
+    matchField: 'domain',
+    pattern: 'trusted.com',
+    createdBy: 'admin',
+  });
+
+  const bot: ClientPrincipal = {
+    clientId: 'triage-bot',
+    accounts: ['work'],
+    scopes: new Set(['mail:read', 'mail:move', 'audit:undo']),
+  };
+
+  // Verified allowlisted message MUST be blocked from moving to junk
+  await assert.rejects(
+    () => service.moveMessage(bot, 'work', 'm-safe', 'junk'),
+    (err: unknown) => (err as { code?: string }).code === 'ALLOWLIST_PROTECTED'
+  );
+
+  // Spoofed allowlisted message (SPF/DKIM/DMARC fail) MUST be allowed to move to junk
+  const movedSpoof = await service.moveMessage(bot, 'work', 'm-spoof', 'junk');
+  assert.equal(movedSpoof.destination, 'junk');
+
+  // Undo restores it back to inbox
+  const undone = await service.undoMove(bot, movedSpoof.auditId);
+  assert.equal(undone.toFolderId, 'inbox');
+  assert.equal(provider.movedCalls.length, 2);
+
+  db.close();
+});
+
+test('enforces draft-then-send separation, auto-CC self, and SHA-256 verification', async () => {
+  const { db, provider, service } = setup();
+
+  const writer: ClientPrincipal = {
+    clientId: 'assistant-agent',
+    accounts: ['work'],
+    scopes: new Set(['mail:read', 'draft:write']),
+  };
+  const sender: ClientPrincipal = {
+    clientId: 'approved-sender',
+    accounts: ['work'],
+    scopes: new Set(['mail:read', 'draft:send']),
+  };
+
+  const draft = await service.createDraft(writer, 'work', {
+    to: ['client@example.org'],
+    subject: 'Status Update',
+    body: 'Everything is ready.',
+  });
+  assert.equal(draft.autoCcApplied, true);
+  assert.ok(draft.cc.includes('owner@work.example'));
+
+  // Writer lacks draft:send
+  await assert.rejects(
+    () => service.sendDraft(writer, 'work', draft.draftId, draft.contentSha256),
+    (err: unknown) => (err as { code?: string }).code === 'FORBIDDEN_SCOPE'
+  );
+
+  // Tampered hash rejected
+  await assert.rejects(
+    () => service.sendDraft(sender, 'work', draft.draftId, '0'.repeat(64)),
+    (err: unknown) => (err as { code?: string }).code === 'DRAFT_HASH_MISMATCH'
+  );
+
+  // Exact hash succeeds
+  const sent = await service.sendDraft(sender, 'work', draft.draftId, draft.contentSha256);
+  assert.equal(sent.ok, true);
+  assert.deepEqual(provider.sentDraftIds, [draft.draftId]);
+
+  db.close();
+});
+
+function principal(scopes: PermissionScope[], accounts = ['work']): ClientPrincipal {
+  return { clientId: 'tester', accounts, scopes: new Set(scopes) };
+}
+
+function rejectsWith(code: string) {
+  return (err: unknown) => (err as { code?: string }).code === code;
+}
+
+function allowTrusted(policyStore: PolicyStore) {
+  policyStore.addRule({
+    listType: 'allowlist',
+    accountScope: 'global',
+    matchField: 'domain',
+    pattern: 'trusted.com',
+    createdBy: 'admin',
+  });
+}
+
+test('allowlist protection also covers raw folder IDs and undo', async () => {
+  const { db, policyStore, auditStore, provider, service } = setup();
+  allowTrusted(policyStore);
+  const bot = principal(['mail:move', 'audit:undo']);
+
+  await assert.rejects(() => service.moveMessage(bot, 'work', 'm-safe', 'JUNK-ID'), rejectsWith('ALLOWLIST_PROTECTED'));
+  const batch = await service.batchMoveMessages(bot, 'work', ['m-safe'], 'JUNK-ID');
+  assert.deepEqual(batch.failed.map((f) => f.code), ['ALLOWLIST_PROTECTED']);
+
+  const rescued = auditStore.record({
+    clientId: 'x', account: 'work', action: 'move_message', status: 'ok',
+    oldMessageId: 'old', newMessageId: 'm-safe', fromFolder: 'JUNK-ID', toFolder: 'inbox',
+  });
+  await assert.rejects(() => service.undoMove(bot, rescued.id), rejectsWith('ALLOWLIST_PROTECTED'));
+  assert.equal(provider.movedCalls.length, 0);
+
+  const admin = principal(['mail:move', 'audit:undo', 'mail:move:override_whitelist']);
+  await service.undoMove(admin, rescued.id, { overrideWhitelist: true });
+  assert.equal(provider.movedCalls.length, 1);
+  db.close();
+});
+
+test('moving to trash by alias or ID requires mail:trash', async () => {
+  const { db, provider, service } = setup();
+  for (const dest of ['trash', 'Deleted Items', 'TRASH-ID']) {
+    await assert.rejects(
+      () => service.moveMessage(principal(['mail:move']), 'work', 'm-safe', dest),
+      rejectsWith('FORBIDDEN_SCOPE')
+    );
+  }
+  assert.equal(provider.movedCalls.length, 0);
+  await service.moveMessage(principal(['mail:move', 'mail:trash']), 'work', 'm-safe', 'TRASH-ID');
+  assert.equal(provider.movedCalls.length, 1);
+  db.close();
+});
+
+test('allowlist does not protect senders whose From domain was not authenticated', async () => {
+  for (const auth of ['', 'spf=softfail dkim=none dmarc=none', 'spf=pass dkim=pass dmarc=none']) {
+    const { db, policyStore, service } = setup(auth);
+    allowTrusted(policyStore);
+    const moved = await service.moveMessage(principal(['mail:move']), 'work', 'm-safe', 'junk');
+    assert.equal(moved.destination, 'junk');
+    db.close();
+  }
+});
+
+test('concurrent sends cannot exceed the daily limit', async () => {
+  const { db, provider, service } = setup();
+  const user = principal(['draft:write', 'draft:send']);
+  const drafts = await Promise.all(
+    Array.from({ length: 7 }, (_, i) =>
+      service.createDraft(user, 'work', { to: ['a@example.org'], subject: `S${i}`, body: 'x' })
+    )
+  );
+  const results = await Promise.allSettled(
+    drafts.map((d) => service.sendDraft(user, 'work', d.draftId, d.contentSha256))
+  );
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 5);
+  assert.equal(provider.sentDraftIds.length, 5);
+  db.close();
+});
+
+test('an update cannot slip between hash verification and send', async () => {
+  const { db, provider, service } = setup();
+  const user = principal(['draft:write', 'draft:send']);
+  const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'approved' });
+
+  const events: string[] = [];
+  const { sendDraft, updateDraft } = provider;
+  provider.sendDraft = async (id) => {
+    await new Promise((r) => setTimeout(r, 20));
+    events.push('sent');
+    return sendDraft(id);
+  };
+  provider.updateDraft = async (...args) => {
+    events.push('updated');
+    return updateDraft(...args);
+  };
+  await Promise.all([
+    service.sendDraft(user, 'work', draft.draftId, draft.contentSha256),
+    service.updateDraft(user, 'work', draft.draftId, { body: 'tampered' }),
+  ]);
+  assert.deepEqual(events, ['sent', 'updated']);
+  db.close();
+});
+
+test('uncertain and partly refused sends are reported and audited', async () => {
+  const { db, provider, service } = setup();
+  const user = principal(['draft:write', 'draft:send']);
+  const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'x' });
+  const send = () => service.sendDraft(user, 'work', draft.draftId, draft.contentSha256);
+  const statuses = () =>
+    db.prepare("SELECT status FROM audit_logs WHERE action = 'send_draft' ORDER BY id").all().map((r) => r.status);
+
+  provider.sendDraft = async () => {
+    throw new AppError('SMTP_ERROR', 'refused', 502);
+  };
+  await assert.rejects(send, rejectsWith('SMTP_ERROR'));
+  assert.deepEqual(statuses(), []);
+  provider.sendDraft = async () => {
+    throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
+  };
+  await assert.rejects(send, rejectsWith('SEND_RESULT_UNKNOWN'));
+  assert.deepEqual(statuses(), ['error']);
+  provider.sendDraft = async () => ({ rejectedRecipients: ['a@example.org'] });
+  assert.deepEqual((await send()).rejectedRecipients, ['a@example.org']);
+  assert.deepEqual(statuses(), ['error', 'ok']);
+
+  // The uncertain one counts towards the daily limit of 5, as it may have been delivered
+  for (let i = 0; i < 3; i += 1) await send();
+  await assert.rejects(send, rejectsWith('DAILY_SEND_LIMIT_REACHED'));
+  db.close();
+});
+
+test('restricted principals only see and manage policy for their own accounts', () => {
+  const { db, policyStore, auditStore, service } = setup();
+  allowTrusted(policyStore);
+  for (const accountScope of ['work', 'hotmail']) {
+    policyStore.addRule({ listType: 'blocklist', accountScope, matchField: 'domain', pattern: 'spam.test', createdBy: 'a' });
+    auditStore.record({ clientId: 'x', account: accountScope, action: 'move_message', status: 'ok' });
+  }
+  const limited = principal(['policy:read', 'policy:write', 'audit:read']);
+  const admin = principal(['policy:read', 'policy:write', 'audit:read'], ['*']);
+
+  assert.deepEqual(service.listPolicyRules(limited).map((r) => r.accountScope).sort(), ['global', 'work']);
+  assert.equal(service.listPolicyRules(admin).length, 3);
+  assert.deepEqual(service.listAuditLogs(limited).map((r) => r.account), ['work']);
+  assert.equal(service.listAuditLogs(admin).length, 2);
+
+  const rule = { listType: 'blocklist', matchField: 'domain', pattern: 'x.test' } as const;
+  for (const accountScope of ['global', ' GLOBAL ']) {
+    assert.throws(() => service.addPolicyRule(limited, { ...rule, accountScope }), rejectsWith('FORBIDDEN_ACCOUNT'));
+  }
+  const globalRule = service.addPolicyRule(admin, { ...rule, accountScope: 'global' });
+  assert.throws(() => service.removePolicyRule(limited, globalRule.id), rejectsWith('FORBIDDEN_ACCOUNT'));
+  assert.equal(service.removePolicyRule(admin, globalRule.id).ok, true);
+  db.close();
+});

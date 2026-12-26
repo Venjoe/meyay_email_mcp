@@ -1,0 +1,42 @@
+services:
+  email-mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: email-mcp-server:latest
+    container_name: email-mcp-server
+    restart: unless-stopped
+    # Must own the bind-mounted ./data, ./config, and ./certs on the host (see `id -u` / `id -g`)
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    env_file:
+      - .env
+    environment:
+      DOCKER_CONTAINER: "true"
+      # Container-internal listener; host exposure is controlled by BIND_IP under `ports`
+      HOST: 0.0.0.0
+      PORT: "${PORT:-3840}"
+      ACCOUNTS_CONFIG_PATH: /app/config/accounts.json
+      CLIENTS_CONFIG_PATH: /app/config/clients.json
+      SQLITE_DB_PATH: /app/data/email-mcp.db
+      CREDENTIALS_FILE_PATH: /app/data/credentials.enc
+      # Uncomment if you mount ./.env:/app/.env below for automatic BIND_IP/PORT sync
+      # ENV_FILE_PATH: /app/.env
+    # Bind ONLY to loopback (or your Tailscale IP, e.g. 100.x.y.z:3840:3840).
+    # Never expose this port directly to the public internet.
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${PORT:-3840}:${PORT:-3840}"
+    volumes:
+      - ./config:/app/config:ro
+      - ./certs:/app/certs:ro
+      - ./data:/app/data
+      # Optional: mount host .env read-write so Web/CLI network changes update BIND_IP/PORT too
+      # - ./.env:/app/.env
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 1.0

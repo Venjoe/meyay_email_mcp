@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+/**
+ * Stores the app password of an `imap_password` account in the encrypted credential store. The
+ * password is typed or pasted without being shown, and saved only after signing in to both the
+ * IMAP and the SMTP server worked. Run it inside the container, with a terminal:
+ *
+ *   docker compose exec email-mcp-server node scripts/imap-password.mjs --account yahoo
+ */
+import { EncryptedCredentialStore } from '../dist/auth/crypto-store.js';
+import { loadConfig } from '../dist/config.js';
+import { ImapSession } from '../dist/providers/imap-session.js';
+
+function readHidden(prompt) {
+  const { stdin, stderr } = process;
+  if (!stdin.isTTY) throw new Error('Run this in a terminal, so that the password can be entered without being shown.');
+  return new Promise((resolve, reject) => {
+    let value = '';
+    const finish = (settle, result) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stderr.write('\n');
+      settle(result);
+    };
+    stderr.write(prompt);
+    stdin.setRawMode(true);
+    stdin.setEncoding('utf8');
+    stdin.on('data', (chunk) => {
+      // Terminals may wrap pasted text in these markers
+      for (const char of chunk.replace(/\x1b\[20[01]~/g, '')) {
+        if (char === '\r' || char === '\n') return finish(resolve, value);
+        if (char === '\x03' || char === '\x04') return finish(reject, new Error('Cancelled. Nothing was saved.'));
+        if (char === '\x7f' || char === '\b') value = value.slice(0, -1);
+        else value += char;
+      }
+    });
+  });
+}
+
+try {
+  const index = process.argv.indexOf('--account');
+  const alias = index === -1 ? undefined : process.argv[index + 1];
+  if (!alias) throw new Error('Usage: imap-password.mjs --account <alias>');
+  const config = loadConfig();
+  const account = config.accounts.find((a) => a.alias.toLowerCase() === alias.toLowerCase());
+  if (account?.provider !== 'imap_password') throw new Error(`accounts.json has no imap_password account '${alias}'.`);
+  if (!config.credentialsMasterKey) throw new Error('CREDENTIALS_MASTER_KEY is required.');
+
+  // Providers display app passwords in groups separated by spaces
+  const password = (await readHidden(`App password for ${account.email} (not shown): `)).replace(/\s+/g, '');
+  if (!password) throw new Error('No password entered. Nothing was saved.');
+  const credential = { password, accountHint: account.email, updatedAt: new Date().toISOString() };
+  console.error(`Signing in to ${account.imapHost} and ${account.smtpHost} ...`);
+  await new ImapSession(account, { get: async () => credential }).verify();
+  await new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey).set(
+    account.credentialKey,
+    credential
+  );
+  console.log(`Saved the encrypted app password for ${account.email} under '${account.credentialKey}'.`);
+} catch (err) {
+  console.error(`Error: ${err.message}`);
+  process.exitCode = 1;
+}

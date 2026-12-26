@@ -1,0 +1,151 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { AppError } from '../types.js';
+
+export interface StoredCredential {
+  /** Set for OAuth accounts. */
+  refreshToken?: string;
+  /** Set for IMAP accounts. */
+  password?: string;
+  updatedAt: string;
+  accountHint?: string;
+  /** Google only: its token endpoint requires the OAuth client's ID and secret with every refresh. */
+  clientId?: string;
+  clientSecret?: string;
+}
+
+interface CredentialEnvelope {
+  version: 1;
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+type CredentialMap = Record<string, StoredCredential>;
+
+/**
+ * AES-256-GCM encrypted credential store with atomic writes and per-instance mutex.
+ * Designed for safely rotating OAuth2 refresh tokens without race conditions.
+ */
+export class EncryptedCredentialStore {
+  private readonly filePath: string;
+  private readonly key: Buffer;
+  private mutex: Promise<void> = Promise.resolve();
+
+  constructor(filePath: string, masterKeyBase64: string) {
+    this.filePath = path.resolve(filePath);
+    const decoded = Buffer.from(masterKeyBase64, 'base64');
+    if (decoded.length !== 32) {
+      throw new AppError(
+        'INVALID_MASTER_KEY',
+        'CREDENTIALS_MASTER_KEY must decode to exactly 32 bytes (base64).',
+        500
+      );
+    }
+    this.key = decoded;
+  }
+
+  private async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = this.mutex;
+    this.mutex = prev.then(() => next);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  private readMapSync(): CredentialMap {
+    if (!fs.existsSync(this.filePath)) {
+      return {};
+    }
+    const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as CredentialEnvelope;
+    if (raw.version !== 1 || !raw.iv || !raw.tag || !raw.ciphertext) {
+      throw new AppError('CORRUPT_CREDENTIAL_STORE', 'Invalid encrypted credential store format.', 500);
+    }
+    const decipher = crypto.createDecipheriv('aes-256-gcm', this.key, Buffer.from(raw.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(raw.tag, 'base64'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(raw.ciphertext, 'base64')),
+      decipher.final(),
+    ]);
+    return JSON.parse(decrypted.toString('utf8')) as CredentialMap;
+  }
+
+  private writeMapAtomicSync(map: CredentialMap): void {
+    const dir = path.dirname(this.filePath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this.key, iv);
+    const plaintext = Buffer.from(JSON.stringify(map, null, 2), 'utf8');
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const tag = cipher.getAuthTag();
+
+    const envelope: CredentialEnvelope = {
+      version: 1,
+      iv: iv.toString('base64'),
+      tag: tag.toString('base64'),
+      ciphertext: ciphertext.toString('base64'),
+    };
+
+    const tmpPath = `${this.filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(envelope, null, 2), { mode: 0o600 });
+    fs.renameSync(tmpPath, this.filePath);
+    try {
+      fs.chmodSync(this.filePath, 0o600);
+    } catch {
+      // Best-effort on non-POSIX filesystems
+    }
+  }
+
+  async get(key: string): Promise<StoredCredential | null> {
+    return this.withLock(async () => {
+      const map = this.readMapSync();
+      return map[key] ?? null;
+    });
+  }
+
+  async set(key: string, credential: StoredCredential): Promise<void> {
+    return this.withLock(async () => {
+      const map = this.readMapSync();
+      map[key] = credential;
+      this.writeMapAtomicSync(map);
+    });
+  }
+
+  /**
+   * Serializes read -> refresh -> persist so concurrent bot requests never race on rotating refresh tokens.
+   */
+  async update<T>(
+    key: string,
+    updater: (current: StoredCredential | null) => Promise<{ next?: StoredCredential; result: T }>
+  ): Promise<T> {
+    return this.withLock(async () => {
+      const map = this.readMapSync();
+      const current = map[key] ?? null;
+      const { next, result } = await updater(current);
+      if (next) {
+        map[key] = next;
+        this.writeMapAtomicSync(map);
+      }
+      return result;
+    });
+  }
+
+  has(key: string): boolean {
+    if (!fs.existsSync(this.filePath)) return false;
+    try {
+      const map = this.readMapSync();
+      return Boolean(map[key]?.refreshToken || map[key]?.password);
+    } catch {
+      return false;
+    }
+  }
+}

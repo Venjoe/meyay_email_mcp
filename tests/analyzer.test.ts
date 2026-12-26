@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { openDatabase } from '../src/db/database.js';
+import { PolicyStore } from '../src/db/policy-store.js';
+import { analyzeMessageSecurity, parseAuthSignals } from '../src/security/analyzer.js';
+import type { MessageDetail } from '../src/types.js';
+
+function makeMessage(overrides: Partial<MessageDetail> = {}): MessageDetail {
+  return {
+    id: 'msg-1',
+    subject: 'Hello',
+    from: { address: 'sender@example.com', name: 'Sender' },
+    to: [{ address: 'owner@work.example' }],
+    cc: [],
+    bcc: [],
+    replyTo: [],
+    receivedAt: '2026-12-21T00:00:00Z',
+    isRead: false,
+    isDraft: false,
+    hasAttachments: false,
+    flagStatus: 'notFlagged',
+    categories: [],
+    bodyPreview: 'Preview',
+    bodyFormat: 'text',
+    body: 'Body text',
+    bodyTruncated: false,
+    attachments: [],
+    internetMessageHeaders: [],
+    untrustedContentNotice: 'notice',
+    ...overrides,
+  };
+}
+
+test('marks allowlisted sender with passing auth as trusted', () => {
+  const db = openDatabase(':memory:');
+  const policy = new PolicyStore(db);
+  policy.addRule({
+    listType: 'allowlist',
+    accountScope: 'global',
+    matchField: 'domain',
+    pattern: 'trusted.org',
+    createdBy: 'admin',
+  });
+
+  const msg = makeMessage({
+    from: { address: 'billing@trusted.org', name: 'Trusted Billing' },
+    internetMessageHeaders: [
+      { name: 'Authentication-Results', value: 'spf=pass dkim=pass dmarc=pass' },
+      { name: 'X-Forefront-Antispam-Report', value: 'SCL:1;PCL:0;BCL:0;CAT:NONE;' },
+    ],
+  });
+
+  const result = analyzeMessageSecurity('work', msg, policy.evaluate({
+    account: 'work',
+    fromAddress: msg.from?.address,
+    replyToAddresses: msg.replyTo,
+    subject: msg.subject,
+  }));
+
+  assert.equal(result.policyMatch, 'allowlist');
+  assert.equal(result.category, 'trusted');
+  assert.equal(result.riskLevel, 'low');
+  assert.equal(result.recommendedAction, 'keep_in_inbox');
+  db.close();
+});
+
+test('escalates allowlisted sender with failed DMARC to critical spoofing', () => {
+  const db = openDatabase(':memory:');
+  const policy = new PolicyStore(db);
+  policy.addRule({
+    listType: 'allowlist',
+    accountScope: 'work',
+    matchField: 'email',
+    pattern: 'cfo@partner.com',
+    createdBy: 'admin',
+  });
+
+  const msg = makeMessage({
+    from: { address: 'cfo@partner.com', name: 'CFO' },
+    internetMessageHeaders: [
+      { name: 'Authentication-Results', value: 'spf=fail dkim=fail dmarc=fail' },
+    ],
+  });
+
+  const result = analyzeMessageSecurity('work', msg, policy.evaluate({
+    account: 'work',
+    fromAddress: msg.from?.address,
+    replyToAddresses: msg.replyTo,
+    subject: msg.subject,
+  }));
+
+  assert.equal(result.riskLevel, 'critical');
+  assert.equal(result.category, 'spoofing_critical');
+  assert.equal(result.recommendedAction, 'alert_spoofing_and_quarantine');
+  assert.ok(result.signals.includes('allowlist_sender_auth_failed_spoofing'));
+  db.close();
+});
+
+test('detects phishing HTML anchor mismatch, impersonation, and double-extension attachment', () => {
+  const db = openDatabase(':memory:');
+  const policy = new PolicyStore(db);
+
+  const msg = makeMessage({
+    from: { address: 'support@evil-login.test', name: 'Microsoft Security Team' },
+    replyTo: [{ address: 'steal@collector.test' }],
+    bodyFormat: 'html',
+    body: '<p>Verify <a href="https://evil-login.test/phish">https://login.microsoftonline.com</a></p><input type="password">',
+    attachments: [{ id: 'a1', name: 'invoice.pdf.exe', contentType: 'application/octet-stream', size: 1200, isInline: false }],
+    internetMessageHeaders: [
+      { name: 'X-Forefront-Antispam-Report', value: 'SCL:6;PCL:5;BCL:0;CAT:PHSH;' },
+    ],
+  });
+
+  const result = analyzeMessageSecurity('hotmail', msg, policy.evaluate({
+    account: 'hotmail',
+    fromAddress: msg.from?.address,
+    replyToAddresses: msg.replyTo,
+    subject: msg.subject,
+  }));
+
+  assert.equal(result.riskLevel, 'critical');
+  assert.equal(result.category, 'phishing_suspected');
+  assert.equal(result.microsoftSignals.pcl, 5);
+  assert.ok(result.signals.includes('reply_to_domain_mismatch'));
+  assert.ok(result.signals.includes('double_extension_attachment'));
+  assert.ok(result.signals.includes('embedded_password_form'));
+  assert.ok(result.signals.some((s) => s.startsWith('anchor_text_url_mismatch_')));
+  db.close();
+});
+
+test('flags blocklisted sender accurately', () => {
+  const db = openDatabase(':memory:');
+  const policy = new PolicyStore(db);
+  policy.addRule({
+    listType: 'blocklist',
+    accountScope: 'global',
+    matchField: 'subdomain',
+    pattern: 'spammer.example',
+    createdBy: 'admin',
+  });
+
+  const msg = makeMessage({
+    from: { address: 'promo@mail.spammer.example' },
+  });
+
+  const result = analyzeMessageSecurity('hotmail', msg, policy.evaluate({
+    account: 'hotmail',
+    fromAddress: msg.from?.address,
+    replyToAddresses: msg.replyTo,
+    subject: msg.subject,
+  }));
+
+  assert.equal(result.policyMatch, 'blocklist');
+  assert.equal(result.category, 'blocklisted');
+  assert.equal(result.recommendedAction, 'move_to_junk');
+  db.close();
+});
+
+test('allowlisted sender without positive authentication is not trusted', () => {
+  const rule = {
+    id: 1, listType: 'allowlist', accountScope: 'global', matchField: 'domain',
+    pattern: 'trusted.org', createdBy: 'a', createdAt: 'now',
+  } as const;
+  const result = analyzeMessageSecurity('work', makeMessage({ from: { address: 'a@trusted.org' } }), {
+    matchedAllowlist: [rule], matchedBlocklist: [], outcome: 'allowlist',
+  });
+  assert.equal(result.category, 'normal');
+  assert.ok(result.signals.includes('matched_allowlist_unverified'));
+});
+
+test('only the receiving server header can verify the From domain', () => {
+  const verified = (...values: string[]) =>
+    parseAuthSignals(values.map((value) => ({ name: 'Authentication-Results', value }))).fromDomainVerified;
+
+  assert.equal(verified('spf=pass (sender IP is 1.2.3.4) smtp.mailfrom=a.com; dkim=pass header.d=a.com;dmarc=pass action=none header.from=a.com;compauth=pass reason=100'), true);
+  assert.equal(verified('spf=pass; dkim=pass; dmarc=none;compauth=pass reason=130'), true);
+  assert.equal(verified('spf=pass; dkim=pass; dmarc=none;compauth=softpass'), false);
+  // A second header may have been injected by the sender
+  assert.equal(verified('spf=pass; dmarc=none', 'dmarc=pass'), false);
+  assert.equal(parseAuthSignals([{ name: 'ARC-Authentication-Results', value: 'i=1; dmarc=pass' }]).fromDomainVerified, false);
+});
+
+test('brand impersonation matches whole words only', () => {
+  const none = { matchedAllowlist: [], matchedBlocklist: [], outcome: 'none' } as const;
+  const hit = (name: string) =>
+    analyzeMessageSecurity('work', makeMessage({ from: { address: 'a@other.test', name } }), {
+      ...none, matchedAllowlist: [], matchedBlocklist: [],
+    }).signals.some((s) => s.startsWith('brand_display_name_impersonation'));
+  for (const name of ['Purchase Dept', 'Applegate Farms', 'Pineapple Co']) assert.equal(hit(name), false, name);
+  for (const name of ['Chase Bank', 'AppleID Support', 'PayPal', 'Microsoft365', 'BANK OF AMERICA']) assert.equal(hit(name), true, name);
+});

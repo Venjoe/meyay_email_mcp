@@ -1,0 +1,292 @@
+# Detailed Setup & Operations Guide
+
+This guide walks through deploying `email-mcp-server` with Docker on a Linux server (x64 or ARM64). It uses these example mailboxes; replace the aliases and addresses with your own and leave out the types you do not need:
+
+| Alias | Email | Provider Mode |
+| --- | --- | --- |
+| `work` | `you@example.com` | `graph_app_cert` (Office 365 App-Only Certificate) |
+| `hotmail` | `you@hotmail.com` | `graph_delegated_oauth` (Personal MSA Graph OAuth2) |
+| `gmail` | `you@gmail.com` | `gmail_oauth` (Gmail API OAuth2) |
+| `yahoo` | `you@yahoo.com` | `imap_password` (IMAP/SMTP app password) |
+
+---
+
+## 1. Prerequisites
+
+- A 64-bit Linux host, for example Debian, Ubuntu or Raspberry Pi OS
+- Docker Engine + Docker Compose plugin
+- Optional but strongly recommended: **Tailscale** installed on the server and your agent/bot hosts
+- OpenSSL (for certificate inspection/conversion)
+- Node.js 22+ only if running helper scripts directly on the host (Docker uses `node:24-bookworm-slim` internally)
+
+Verify:
+```bash
+docker --version
+docker compose version
+tailscale status
+```
+
+---
+
+## 2. Clone Repository & Prepare Directories
+
+```bash
+mkdir -p ~/services && cd ~/services
+git clone <repository-url> meyay_email_mcp
+cd meyay_email_mcp
+
+mkdir -p certs data
+chmod 700 certs data
+
+cp .env.example .env
+cp config/accounts.example.json config/accounts.json
+chmod 600 .env config/accounts.json
+
+# The container runs as this user, so it can access the private files above
+sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
+```
+
+> Run these commands as your normal (non-root) user. If `data/`, `config/`, or `certs/` were created by root (for example by an earlier `docker compose up`), fix ownership once with `sudo chown -R "$(id -u):$(id -g)" data config certs`.
+>
+> Do **not** copy `config/clients.example.json`: API keys are created in the Web console or CLI (section 6).
+
+---
+
+## 3. Generate the Master Encryption Key
+
+`email-mcp-server` encrypts Hotmail's rotating OAuth2 refresh token using **AES-256-GCM** inside `./data/credentials.enc`.
+
+```bash
+./scripts/generate-master-key.sh
+```
+
+Paste the base64 output into `.env`:
+```env
+CREDENTIALS_MASTER_KEY=<your-32-byte-base64-key>
+```
+
+> Store a backup copy of `CREDENTIALS_MASTER_KEY` in your password manager. Losing it requires re-authorizing Hotmail and Gmail and entering IMAP app passwords again.
+
+---
+
+## 4. Configure Microsoft 365 Mailboxes (e.g. `work`)
+
+Follow [`scripts/setup-m365-app-notes.md`](../scripts/setup-m365-app-notes.md) for each tenant.
+
+Summary for each tenant:
+1. Ensure an Entra ID App Registration exists with Graph **Application permissions**:
+   - `Mail.ReadWrite`
+   - `Mail.Send`
+   - Admin consent granted **and** `appRoleAssignments` verified on the service principal.
+2. Restrict mailbox access with Exchange Online **Application Access Policy** (`RestrictAccess`) so the app can ONLY access that single mailbox.
+3. Place the unencrypted RSA private key PEM file in `./certs/`, named after the account alias, e.g. `certs/work.key.pem`.
+4. Restrict permissions:
+   ```bash
+   chmod 600 certs/*.key.pem
+   ```
+   > **Docker non-root UID note:** The container runs as `APP_UID:APP_GID` from `.env` (default `1000:1000`). Files in `./certs/` must be owned by that user; never make them world-readable.
+5. Fill `tenantId`, `clientId`, `certThumbprint` (SHA-1 hex without colons), and `privateKeyPath` (e.g. `/app/certs/work.key.pem` when running inside Docker) in `config/accounts.json`.
+
+> **Path tip:** In `docker-compose.yml`, `./certs` is mounted to `/app/certs:ro`. So inside `config/accounts.json` for Docker deployment, use `/app/certs/work.key.pem` (not `./certs/work.key.pem`).
+
+---
+
+## 5. Configure Hotmail/Outlook.com (e.g. `you@hotmail.com`) with Graph Delegated OAuth2
+
+Personal Microsoft accounts (MSA) do not support App-Only authentication, so Hotmail uses **Delegated OAuth2** against tenant `consumers` with `offline_access`.
+
+### 5.1 Create a Personal-Account Entra App Registration
+1. Open the Microsoft Entra / Azure Portal → **App registrations** → **New registration**.
+2. Name: `email-mcp-server-hotmail`.
+3. Supported account types: **Personal Microsoft accounts only** (or Accounts in any organizational directory and personal Microsoft accounts).
+4. Under **Authentication**:
+   - Enable **Allow public client flows** = **Yes** (required for Device Code flow).
+5. Under **API permissions**:
+   - Add Microsoft Graph **Delegated** permissions:
+     - `Mail.ReadWrite`
+     - `Mail.Send`
+     - `User.Read`
+     - `offline_access`
+6. Copy the **Application (client) ID** into `config/accounts.json` under the `hotmail` entry (`clientId`).
+
+### 5.2 Run the Device Code Authorization Helper
+
+Run on the server (or on another computer, then copy `data/credentials.enc` securely to the server using the same `CREDENTIALS_MASTER_KEY`):
+
+```bash
+set -a && source .env && set +a
+HOTMAIL_CLIENT_ID="<your-hotmail-app-client-id>" \
+CREDENTIALS_FILE_PATH="./data/credentials.enc" \
+node scripts/hotmail-oauth.mjs --credential-key hotmail --email you@hotmail.com
+```
+
+Open the printed Microsoft verification URL, enter the device code, sign in as `you@hotmail.com`, and approve permissions. The script refuses to save a token if you sign in with a different account, then writes `./data/credentials.enc` with mode `0600`.
+
+### 5.3 Gmail (optional)
+
+Follow [`scripts/setup-gmail-notes.md`](../scripts/setup-gmail-notes.md) to create the Google client, sign in and enable the `gmail` account.
+
+### 5.4 Yahoo and other IMAP mailboxes (optional)
+
+Follow [`scripts/setup-imap-notes.md`](../scripts/setup-imap-notes.md) to create an app password, store it encrypted and enable the account.
+
+---
+
+## 6. Manage Per-Agent API Keys & Permissions (Web UI + CLI)
+
+**Never share one token across all agents/bots.** The recommended way to create, edit, rotate, enable/disable, and delete API keys is the built-in SQLite-backed **Admin System** (changes take effect immediately without restarting):
+
+- **Web Console**: open `http://<BIND_IP>:<PORT>/admin` (there is no default password; create one first with `docker compose exec email-mcp-server node dist/cli/admin.js password set`).
+- **Local CLI (no password required)**:
+  ```bash
+  # On host:
+  npm run admin -- key add triage-bot --preset triage-bot --accounts work,hotmail
+  # Or inside Docker:
+  docker compose exec email-mcp-server node dist/cli/admin.js key add triage-bot --preset triage-bot --accounts work,hotmail
+  ```
+
+See **[`docs/ADMIN_GUIDE.md`](ADMIN_GUIDE.md)** for full Web UI & CLI instructions (including password resets, expiry, IP allowlists, rate limits, and Bind IP/Port changes).
+
+*(Legacy option: you can still seed initial keys once from `config/clients.json` using `node scripts/generate-token.mjs <clientId>` before the first API key is created. This import happens once; later edits to `clients.json` have no effect.)*
+
+### Recommended Least-Privilege Roles
+
+| Client ID | Accounts | Scopes | Can Send? | Can Trash? |
+| --- | --- | --- | --- | --- |
+| `triage-bot` | the ones it needs | `mail:read`, `mail:analyze`, `mail:move`, `mail:update`, `policy:read`, `audit:read` | No | No |
+| `assistant-agent` | the ones it needs | `mail:read`, `mail:analyze`, `mail:move`, `mail:trash`, `mail:update`, `draft:write`, `policy:read`, `audit:read`, `audit:undo` | No (draft only) | Soft delete |
+| `approved-sender` | the ones it needs | `mail:read`, `draft:write`, `draft:send`, `audit:read` | Yes (`send_draft` + SHA-256 only) | No |
+| `policy-admin` | `*` | `mail:read`, `mail:analyze`, `mail:move`, `mail:trash`, `mail:move:override_whitelist`, `mail:update`, `policy:read`, `policy:write`, `audit:read`, `audit:undo` | No | Soft delete |
+| `security-auditor` | `*` | `mail:read`, `mail:analyze`, `policy:read`, `audit:read` | No | No |
+
+---
+
+## 7. Bind Safely & Start Docker Compose
+
+Edit `.env`:
+```env
+# Recommended: bind ONLY to localhost or the server's Tailscale IP (e.g. 100.x.y.z)
+BIND_IP=100.x.y.z
+PORT=3840
+```
+
+Start the server:
+```bash
+docker compose up -d --build
+docker compose logs -f email-mcp-server
+```
+
+Verify health:
+```bash
+curl -s http://${BIND_IP:-127.0.0.1}:${PORT:-3840}/health | jq .
+```
+
+All enabled accounts should report `"ok": true`.
+
+> **Security:** Never expose port `3840` directly to the public internet via router port forwarding. Keep it inside **Tailscale** or behind a private TLS reverse proxy (e.g. Caddy on your LAN/tailnet).
+
+---
+
+## 8. Connect AI Agents & Bots to `/mcp`
+
+### Endpoint
+```text
+POST http://<server-tailscale-ip>:3840/mcp
+Authorization: Bearer <client-specific-token>
+Content-Type: application/json
+Accept: application/json, text/event-stream
+```
+
+### Example OpenCode / MCP Client Config
+
+```json
+{
+  "mcp": {
+    "email": {
+      "type": "remote",
+      "url": "http://100.x.y.z:3840/mcp",
+      "headers": {
+        "Authorization": "Bearer {env:EMAIL_MCP_ASSISTANT_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+### Smoke-test `tools/list` via `curl`
+
+```bash
+curl -s -X POST "http://127.0.0.1:3840/mcp" \
+  -H "Authorization: Bearer $EMAIL_MCP_TRIAGE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+You should only see the tools allowed for `triage-bot` (no `create_draft`, no `send_draft`, no `delete_message`).
+
+---
+
+## 9. Daily Operations: Common Workflows
+
+### A. List messages with filters
+- Unread messages in `hotmail` Inbox:
+  `list_messages(account="hotmail", folder="inbox", unreadOnly=true, limit=20)`
+- Messages from a sender since a date:
+  `list_messages(account="work", folder="inbox", from="invoice", since="2026-12-01T00:00:00Z")`
+- Full-text search (`query` cannot be combined with OData filters in Graph):
+  `list_messages(account="work", folder="inbox", query="kubernetes")`
+
+### B. Move Inbox ↔ Junk & soft-delete to Trash
+- Move spam to Junk:
+  `move_message(account="hotmail", messageId="...", destinationFolder="junk")`
+  - Graph assigns a **new `newMessageId`** when moving; store/use `newMessageId` for any subsequent action!
+- Rescue false positive from Junk back to Inbox:
+  `move_message(account="hotmail", messageId="...", destinationFolder="inbox")`
+- Soft-delete to Trash (never permanently deletes):
+  `delete_message(account="work", messageId="...")`
+- Undo an accidental move/trash:
+  `undo_move(auditId=42)`
+
+### C. Allowlist & Blocklist management (`policy-admin` token)
+- Protect a verified partner domain globally:
+  `add_whitelist_rule(accountScope="global", matchField="domain", pattern="partner.com", reason="Key partner")`
+- Block a spam subdomain for Hotmail only:
+  `add_blacklist_rule(accountScope="hotmail", matchField="subdomain", pattern="bulkspam.example", reason="Repeated spam")`
+
+### D. Strict Draft-then-Send workflow
+1. Assistant creates draft (`draft:write` token):
+   `create_draft(account="work", to=["recipient@example.com"], subject="...", body="...")`
+   Server automatically adds `cc: you@example.com` (`autoCcSelf: true`) and returns `draftId` + `contentSha256`.
+2. Show the **complete draft** (From, To, Cc, Bcc, Subject, Body, Attachments, `draftId`, `contentSha256`) to the human user.
+3. Only after **explicit user approval**, the sender agent (`draft:send` token) calls:
+   `send_draft(account="work", draftId="...", expectedSha256="...")`
+4. If the draft was edited in Outlook or by another agent after review, the SHA-256 check fails (`DRAFT_HASH_MISMATCH`) and blocks sending.
+
+---
+
+## 10. Backups, Secret Rotation & Troubleshooting
+
+### What to back up
+- `./data/email-mcp.db` (SQLite API keys, allowlist/blocklist + audit logs) — use `sqlite3 data/email-mcp.db ".backup /backup/email-mcp.db"`
+- `./data/credentials.enc` (encrypted Hotmail refresh token, Gmail refresh token and OAuth client, IMAP app passwords)
+- `.env` (contains `CREDENTIALS_MASTER_KEY`)
+- `./config/accounts.json`
+
+### Rotating a compromised client token
+Rotate it live; the old token stops working immediately and no restart is needed:
+```bash
+docker compose exec email-mcp-server node dist/cli/admin.js key rotate <clientId>
+```
+Or click **Rotate (轮换)** in the Web console. Editing `config/clients.json` does **not** revoke or replace existing keys.
+
+### Common errors
+- **`401 UNAUTHORIZED`**: Missing `Authorization: Bearer ...` header or unknown/rotated token. Check with `key list`.
+- **`403 FORBIDDEN_SCOPE` / `FORBIDDEN_ACCOUNT`**: Client lacks permission for the requested tool or account alias.
+- **`403 ALLOWLIST_PROTECTED`**: A bot tried moving a verified allowlisted sender to `junk`/`trash`. Only override if intentional and authorized.
+- **`409 DRAFT_HASH_MISMATCH`**: Draft changed after review. Call `get_draft`, show the updated draft to the user, and obtain fresh confirmation.
+- **`OAUTH_REFRESH_FAILED` (Hotmail)**: Refresh token was revoked/expired. Re-run `scripts/hotmail-oauth.mjs` and restart the container.
+- **`OAUTH_REFRESH_FAILED` (Gmail)**: See the troubleshooting section of `scripts/setup-gmail-notes.md`.
+- **`MAIL_AUTH_FAILED`, `SEND_RESULT_UNKNOWN` and other IMAP/SMTP errors**: See the troubleshooting section of `scripts/setup-imap-notes.md`.
+- **`GRAPH_API_ERROR (403)` on Office 365**: Confirm Entra `appRoleAssignments` AND Exchange Application Access Policy both allow that mailbox.
+- **`PERMISSION DENIED` reading `certs/*.key.pem` in Docker**: Make sure `APP_UID`/`APP_GID` in `.env` match the owner of `certs/`, `config/`, and `data/`.

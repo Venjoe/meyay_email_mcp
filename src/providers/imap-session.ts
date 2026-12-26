@@ -1,0 +1,254 @@
+import { ImapFlow } from 'imapflow';
+import SMTPConnection from 'nodemailer/lib/smtp-connection';
+import type { EncryptedCredentialStore } from '../auth/crypto-store.js';
+import { AppError, type ImapPasswordAccountConfig } from '../types.js';
+
+const IDLE_CLOSE_MS = 60_000;
+/** Servers lock accounts after repeated failed logins, so do not hammer them with a bad password. */
+const AUTH_RETRY_MS = 60_000;
+
+/** The part of ImapFlow the provider uses. */
+export type ImapClient = Pick<
+  ImapFlow,
+  | 'usable'
+  | 'mailbox'
+  | 'list'
+  | 'mailboxOpen'
+  | 'noop'
+  | 'search'
+  | 'fetchAll'
+  | 'append'
+  | 'messageMove'
+  | 'messageFlagsAdd'
+  | 'messageFlagsRemove'
+>;
+
+export interface SmtpEnvelope {
+  from: string;
+  to: string[];
+}
+
+/** Connections of one mailbox. Tests replace it. */
+export interface MailSession {
+  run<T>(operation: string, task: (client: ImapClient) => Promise<T>, options?: { retry?: boolean }): Promise<T>;
+  /** Throws SEND_RESULT_UNKNOWN when the message may or may not have been accepted. */
+  send(envelope: SmtpEnvelope, message: string): Promise<{ rejectedRecipients: string[] }>;
+}
+
+const setupHint = (alias: string) => `Run scripts/imap-password.mjs --account ${alias} to store an app password.`;
+
+export function sendResultUnknown(): AppError {
+  return new AppError(
+    'SEND_RESULT_UNKNOWN',
+    'The connection was lost while sending, so the message may or may not have been sent. Check the sent folder and ask the user before sending anything again.',
+    502
+  );
+}
+
+export function checkImapReadiness(
+  account: ImapPasswordAccountConfig,
+  store: EncryptedCredentialStore | null
+): { ok: boolean; detail: string } {
+  if (!store) return { ok: false, detail: 'CREDENTIALS_MASTER_KEY is not configured' };
+  return store.has(account.credentialKey)
+    ? { ok: true, detail: 'App password present (encrypted)' }
+    : { ok: false, detail: `No app password stored. ${setupHint(account.alias)}` };
+}
+
+export class ImapSession implements MailSession {
+  private readonly account: ImapPasswordAccountConfig;
+  private readonly store: Pick<EncryptedCredentialStore, 'get'> | null;
+  private client: ImapFlow | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+  private idleTimer: NodeJS.Timeout | undefined;
+  private authFailure: { password: string; until: number } | null = null;
+
+  constructor(account: ImapPasswordAccountConfig, store: Pick<EncryptedCredentialStore, 'get'> | null) {
+    this.account = account;
+    this.store = store;
+  }
+
+  private async password(): Promise<string> {
+    const { alias, email, credentialKey } = this.account;
+    const credential = await this.store?.get(credentialKey);
+    if (!credential?.password || credential.accountHint?.toLowerCase() !== email.toLowerCase()) {
+      throw new AppError('MISSING_PASSWORD', `No app password found for '${alias}'. ${setupHint(alias)}`, 503);
+    }
+    if (this.authFailure?.password === credential.password && Date.now() < this.authFailure.until) {
+      throw this.authError();
+    }
+    return credential.password;
+  }
+
+  private authError(): AppError {
+    const { alias } = this.account;
+    return new AppError(
+      'MAIL_AUTH_FAILED',
+      `The mail server refused the app password for '${alias}'. It may have been revoked. ${setupHint(alias)}`,
+      502
+    );
+  }
+
+  private rejectPassword(password: string): AppError {
+    this.authFailure = { password, until: Date.now() + AUTH_RETRY_MS };
+    return this.authError();
+  }
+
+  private async connect(): Promise<ImapFlow> {
+    if (this.client?.usable) return this.client;
+    const password = await this.password();
+    const client = new ImapFlow({
+      host: this.account.imapHost,
+      port: this.account.imapPort,
+      secure: true,
+      auth: { user: this.account.email, pass: password },
+      logger: false,
+      disableAutoIdle: true,
+      connectionTimeout: 15_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 60_000,
+    });
+    // Without a listener, a dropped idle connection would crash the process
+    client.on('error', () => {});
+    try {
+      await client.connect();
+    } catch (err) {
+      if ((err as { authenticationFailed?: boolean }).authenticationFailed) throw this.rejectPassword(password);
+      throw err;
+    }
+    // Without these, moving means "copy, then permanently delete", and new message IDs stay unknown
+    if (!client.capabilities.has('MOVE') || !client.capabilities.has('UIDPLUS')) {
+      client.close();
+      throw new AppError('UNSUPPORTED_MAIL_SERVER', 'The IMAP server must support MOVE and UIDPLUS.', 501);
+    }
+    this.client = client;
+    return client;
+  }
+
+  /**
+   * Runs tasks one at a time: they share a connection, on which only one folder is open. Only tasks
+   * marked `retry` are repeated after a lost connection, since a write may have taken effect.
+   */
+  async run<T>(
+    operation: string,
+    task: (client: ImapClient) => Promise<T>,
+    options?: { retry?: boolean }
+  ): Promise<T> {
+    const attempt = async () => {
+      clearTimeout(this.idleTimer);
+      const client = await this.connect();
+      try {
+        return await task(client);
+      } finally {
+        this.idleTimer = setTimeout(() => {
+          this.client = null;
+          void client.logout().catch(() => client.close());
+        }, IDLE_CLOSE_MS);
+        this.idleTimer.unref();
+      }
+    };
+    const result = this.queue.then(async () => {
+      try {
+        try {
+          return await attempt();
+        } catch (err) {
+          if (err instanceof AppError || !options?.retry || this.client?.usable) throw err;
+          return await attempt();
+        }
+      } catch (err) {
+        throw this.toAppError(operation, err);
+      }
+    });
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  private toAppError(operation: string, err: unknown): AppError {
+    if (err instanceof AppError) return err;
+    const { code, serverResponseCode, responseStatus } = err as Record<string, unknown>;
+    const reason = [serverResponseCode, code, responseStatus].find((v) => typeof v === 'string') ?? 'UNKNOWN';
+    // Server messages may quote folder names or searches, so only codes are logged
+    console.error(
+      JSON.stringify({ event: 'imap_request_failed', account: this.account.alias, operation, imapCode: reason })
+    );
+    return new AppError('IMAP_ERROR', `IMAP ${operation} failed for '${this.account.alias}': ${reason}.`, 502);
+  }
+
+  /** Runs `task` on a signed-in SMTP connection. */
+  private async withSmtp<T>(password: string, task: (connection: SMTPConnection) => Promise<T>): Promise<T> {
+    const { email, smtpHost, smtpPort } = this.account;
+    const connection = new SMTPConnection({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      requireTLS: smtpPort !== 465,
+      connectionTimeout: 15_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 60_000,
+    });
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        connection.on('error', reject);
+        connection.on('end', () => reject(new Error('Connection closed')));
+        connection.connect((connectError) => {
+          if (connectError) return reject(connectError);
+          connection.login({ user: email, pass: password } as never, (loginError) => {
+            if (loginError) return reject(loginError);
+            task(connection).then(resolve, reject);
+          });
+        });
+      });
+    } catch (err) {
+      const { code, responseCode } = err as { code?: string; responseCode?: number };
+      if (code === 'EAUTH' && responseCode && responseCode >= 500) throw this.rejectPassword(password);
+      throw err;
+    } finally {
+      connection.close();
+    }
+  }
+
+  async send(envelope: SmtpEnvelope, message: string): Promise<{ rejectedRecipients: string[] }> {
+    const password = await this.password();
+    let submitting = false;
+    try {
+      return await this.withSmtp(
+        password,
+        (connection) =>
+          new Promise((resolve, reject) => {
+            submitting = true;
+            connection.send(envelope, message, (err, info) => {
+              if (err) reject(err);
+              else resolve({ rejectedRecipients: (info?.rejected ?? []).map(String) });
+            });
+          })
+      );
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      const { code, responseCode } = err as { code?: string; responseCode?: number };
+      // An answer from the server is a refusal. Silence after the hand-over began proves nothing.
+      const resultUnknown = submitting && !responseCode && code !== 'EENVELOPE';
+      console.error(
+        JSON.stringify({
+          event: 'smtp_send_failed',
+          account: this.account.alias,
+          smtpCode: code,
+          status: responseCode,
+          resultUnknown,
+        })
+      );
+      if (resultUnknown) throw sendResultUnknown();
+      throw new AppError(
+        'SMTP_ERROR',
+        `The mail server did not accept the message (${responseCode ?? code ?? 'no connection'}). It was not sent.`,
+        502
+      );
+    }
+  }
+
+  /** Signs in to both servers once, to check a password before it is stored. */
+  async verify(): Promise<void> {
+    await this.run('login', (client) => client.noop());
+    await this.client?.logout().catch(() => {});
+    await this.withSmtp(await this.password(), async () => {});
+  }
+}

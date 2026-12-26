@@ -1,0 +1,74 @@
+# Microsoft 365 App-Only Certificate Setup Checklist
+
+## Scripted setup (recommended)
+
+Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.Send` are assigned in Exchange Online, scoped to the one mailbox, so the app cannot reach any other mailbox in the tenant.
+
+1. On the Docker host, in the deployment directory, as the owner of `certs/` (no `sudo`):
+   ```bash
+   scripts/m365-account.sh cert work > work.crt.pem
+   ```
+   The private key stays on the host. Copy only this public certificate to the admin workstation.
+2. On a workstation with PowerShell, the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules, and Azure CLI, signed in as an admin of that tenant:
+   ```bash
+   az login --tenant <tenantId> --allow-no-subscriptions
+   pwsh scripts/provision-m365-app.ps1 -Alias work -Mailbox you@example.com -TenantId <tenantId> -CertPath work.crt.pem
+   ```
+3. Back on the Docker host, with the `clientId` printed by step 2:
+   ```bash
+   scripts/m365-account.sh enable work <tenantId> <clientId>
+   docker compose restart
+   ```
+
+Notes:
+
+- If step 2 stops with "you first need to run the command: Enable-OrganizationCustomization", an Exchange administrator must run that command once. It applies to the whole tenant and cannot be undone. Then re-run step 2.
+- New Exchange permissions can take from minutes to a couple of hours to take effect. Until then Graph returns 403 `ErrorAccessDenied` even for the allowed mailbox.
+
+Do not also follow the manual steps below for the same app: the Graph permissions they grant are tenant-wide and would bypass the Exchange scope.
+
+## Manual setup (alternative)
+
+Use this checklist for each Office 365 mailbox tenant (the examples use the alias `work`):
+
+1. **Generate an RSA keypair and self-signed X.509 certificate** (example):
+   ```bash
+   mkdir -p certs && chmod 700 certs
+   openssl req -x509 -newkey rsa:2048 -nodes \
+     -keyout certs/work.key.pem \
+     -out certs/work.crt.pem \
+     -days 730 \
+     -subj "/CN=email-mcp-server-work"
+   chmod 600 certs/work.key.pem
+   openssl x509 -in certs/work.crt.pem -noout -fingerprint -sha1
+   ```
+   Strip colons from the SHA-1 fingerprint to get `certThumbprint` for `config/accounts.json`.
+
+2. **Upload `*.crt.pem` to the Entra ID App Registration** (`Certificates & secrets` → `Certificates`).
+   - Do **not** upload or commit `*.key.pem`.
+
+3. **Grant Microsoft Graph Application permissions + admin consent**:
+   - `Mail.ReadWrite`
+   - `Mail.Send`
+   - Verify service principal `appRoleAssignments` exist (do not rely solely on the portal badge).
+
+4. **Restrict access strictly to the target mailbox** (Exchange Online PowerShell):
+   - Create a mail-enabled security group containing **only** the target mailbox (e.g., `you@example.com`).
+   - Apply an Exchange Application Access Policy:
+     ```powershell
+     New-ApplicationAccessPolicy `
+       -AppId "<app-client-id>" `
+       -PolicyScopeGroupId "<single-mailbox-security-group>" `
+       -AccessRight RestrictAccess `
+       -Description "Restrict email-mcp-server to one mailbox only"
+     Test-ApplicationAccessPolicy -AppId "<app-client-id>" -Identity "you@example.com"
+     ```
+   - Optional defense-in-depth: also configure Exchange Application RBAC (`Application Mail.ReadWrite`, `Application Mail.Send`) scoped to the mailbox custom attribute.
+
+5. **Copy only the private key PEM files to the server's `./certs/`** with `chmod 600` and readable by the container user.
+   - If exporting from a macOS `.pfx`, convert safely on the host:
+     ```bash
+     openssl pkcs12 -in source.pfx -nocerts -nodes -out certs/account.key.pem
+     chmod 600 certs/account.key.pem
+     ```
+   - Remember to rotate certificates before expiry and monitor `/health`.
