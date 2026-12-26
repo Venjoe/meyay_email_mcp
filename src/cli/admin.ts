@@ -10,6 +10,7 @@ import { AdminStore } from '../db/admin-store.js';
 import { AuditStore } from '../db/audit-store.js';
 import { openDatabase } from '../db/database.js';
 import { loadEnvFile } from '../env.js';
+import { findExposedFiles, initHome } from '../home.js';
 import { ALL_PERMISSION_SCOPES, type PermissionScope } from '../types.js';
 
 function getDbPath(): string {
@@ -70,7 +71,14 @@ Usage:
   npm run admin -- <command> [subcommand] [options]
   node dist/cli/admin.js <command> [subcommand] [options]
 
+Setup:
+  init             Create the settings folder with a new master key; existing files are kept
+
+The folder is the current one if it holds a deployment, else the user's folder for application
+data. \`init\` prints it.
+
 Environment variables:
+  EMAIL_MCP_HOME   Use this folder instead
   SQLITE_DB_PATH   Path to SQLite database (default: ./data/email-mcp.db)
   ENV_FILE_PATH    Optional .env file to sync BIND_IP/PORT/HOST (default: ./.env)
 
@@ -122,12 +130,20 @@ async function promptPassword(label: string): Promise<string> {
 }
 
 async function main() {
-  loadEnvFile();
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') {
     printHelp();
     return;
   }
+  if (argv[0] === 'init') {
+    const { home, created } = initHome();
+    console.log(`Folder: ${home}\nCreated: ${created.join(', ') || 'nothing, all files exist'}`);
+    const exposed = findExposedFiles(home);
+    if (exposed.length > 0) console.warn(`Warning: other users of this computer can read ${exposed.join(', ')}.`);
+    console.log('Next: add your accounts to config/accounts.json there, then run `password set`.');
+    return;
+  }
+  loadEnvFile();
 
   const { positional, flags } = parseFlags(argv);
   const [group, sub, target] = positional;

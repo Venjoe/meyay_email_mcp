@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { parseEnv } from 'node:util';
+import { enterHome } from './home.js';
 
 /** Also reads UTF-16, in which Windows PowerShell saves files, and drops a byte order mark. */
 export function readEnvText(file: string): string {
@@ -9,12 +10,13 @@ export function readEnvText(file: string): string {
 }
 
 /**
- * Reads settings from ENV_FILE_PATH, or from .env in the working directory if there is one. Variables
+ * Enters the home folder and reads settings from ENV_FILE_PATH, or from .env there if there is one. Variables
  * that are already set win. In the container Docker Compose has passed them in, and a mounted .env is
  * only written to. scripts/load-env.mjs does the same for scripts that must run without a build.
  */
 export function loadEnvFile(): void {
   if (process.env.DOCKER_CONTAINER === 'true') return;
+  enterHome();
   const configured = process.env.ENV_FILE_PATH?.trim();
   const file = configured || './.env';
   // Without a configured file the defaults could mean another database, so that must not pass unnoticed

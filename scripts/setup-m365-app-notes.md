@@ -4,7 +4,7 @@
 
 Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.Send` are assigned in Exchange Online, scoped to the one mailbox, so the app cannot reach any other mailbox in the tenant.
 
-1. On the computer that runs the server, in the deployment directory, as the owner of `certs/` (no `sudo`). This needs Node.js and OpenSSL:
+1. On the computer that runs the server, in the deployment directory (without Docker, the script finds the server's folder itself), as the owner of `certs/` (no `sudo`). This needs Node.js and OpenSSL:
    ```bash
    node scripts/m365-account.mjs cert work > work.crt.pem
    ```

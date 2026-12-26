@@ -87,19 +87,27 @@ Needs Node.js 22.13 or newer. These commands work in PowerShell too; if it refus
 ```bash
 npm ci
 npm run build
-cp .env.example .env
-cp config/accounts.example.json config/accounts.json
-npm run generate:key
+npm run admin -- init
 ```
 
-On Linux and macOS, keep the two new files private with `chmod 600 .env config/accounts.json`. Paste the printed key into `CREDENTIALS_MASTER_KEY` in `.env`, and replace the example accounts in `config/accounts.json` with your own. Then:
+`init` creates the server's folder with a new master key in `.env` and an empty `config/accounts.json`, and prints where it is:
+
+| System | Folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\email-mcp-server` |
+| macOS | `~/Library/Application Support/email-mcp-server` |
+| Linux | `~/.local/share/email-mcp-server` (or under `$XDG_DATA_HOME`) |
+
+Add your accounts to that `config/accounts.json`, using [`config/accounts.example.json`](config/accounts.example.json) as a guide. Then:
 
 ```bash
 npm run admin -- password set
 npm start
 ```
 
-The server, the CLI and the scripts read `.env` from the current folder, or the file that `ENV_FILE_PATH` names; variables that are already set win. On Windows, keep the project inside your user folder: file modes such as `600` have no effect there, and only that folder's permissions keep other users of the computer out.
+The server, the CLI and the scripts find this folder from anywhere. If the current folder already holds a deployment (`config/accounts.json`, `data/email-mcp.db`, or a `.env` of this server), they use that one instead. To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
+
+The folder holds the keys to your mailboxes. The server warns at startup (`files_readable_by_others`) if other users of the computer can read it, which on Windows is common outside your user folder, for example on a second drive.
 
 For full step-by-step instructions (including Entra ID app certificates, Exchange Application Access Policy, Tailscale networking, backups, and troubleshooting), see **[`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)**. For the Web UI & CLI API Key Manager, see **[`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)**.
 

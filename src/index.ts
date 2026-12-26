@@ -14,6 +14,7 @@ import { openDatabase } from './db/database.js';
 import { DraftStore } from './db/draft-store.js';
 import { PolicyStore } from './db/policy-store.js';
 import { loadEnvFile } from './env.js';
+import { findExposedFiles } from './home.js';
 import { createHttpApp } from './http/app.js';
 import { GmailProvider } from './providers/gmail-provider.js';
 import { GraphMailProvider } from './providers/graph-provider.js';
@@ -24,6 +25,18 @@ import { MailService } from './services/mail-service.js';
 
 function main() {
   loadEnvFile();
+  // In the container only the server's own user exists
+  const exposed = process.env.DOCKER_CONTAINER === 'true' ? [] : findExposedFiles(process.cwd());
+  if (exposed.length > 0) {
+    console.warn(
+      JSON.stringify({
+        event: 'files_readable_by_others',
+        folder: process.cwd(),
+        files: exposed,
+        detail: 'Other users of this computer can read the keys to your mailboxes. Allow only your own user.',
+      })
+    );
+  }
   const config = loadConfig();
   const db = openDatabase(config.sqliteDbPath);
   const policyStore = new PolicyStore(db);
@@ -176,6 +189,7 @@ function main() {
     console.log(
       JSON.stringify({
         event: 'server_started',
+        folder: process.cwd(),
         listenHost: effectiveHost,
         listenPort: effectivePort,
         configuredBindIp: networkSettings.bindIp,
@@ -207,4 +221,9 @@ function main() {
   }
 }
 
-main();
+try {
+  main();
+} catch (err) {
+  console.error(JSON.stringify({ event: 'server_start_failed', detail: err instanceof Error ? err.message : String(err) }));
+  process.exit(1);
+}

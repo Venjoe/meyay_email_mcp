@@ -7,6 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { findExposedFiles } from '../src/home.js';
 
 const script = (name: string) => path.resolve('scripts', name);
 const compiled = (name: string) => path.resolve('dist-test/src', name);
@@ -20,7 +21,7 @@ function tempDir(t: TestContext): string {
 /** The environment without settings of this server, which would hide those of the .env file. */
 function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const settings = fs.readFileSync('.env.example', 'utf8').matchAll(/^(?:# )?([A-Z_]+)=/gm);
-  const names = new Set(['DOCKER_CONTAINER', ...Array.from(settings, (line) => line[1]!)]);
+  const names = new Set(['DOCKER_CONTAINER', 'EMAIL_MCP_HOME', ...Array.from(settings, (line) => line[1]!)]);
   // Windows ignores the case of variable names
   const others = Object.entries(process.env).filter(([name]) => !names.has(name.toUpperCase()));
   return { ...Object.fromEntries(others), ...extra };
@@ -30,6 +31,8 @@ test('the CLI reads .env in the working directory, and the real environment wins
   const dir = tempDir(t);
   const run = (extra?: Record<string, string>) =>
     execFileSync(process.execPath, [compiled('cli/admin.js'), 'key', 'list'], { cwd: dir, env: cleanEnv(extra), encoding: 'utf8' });
+  fs.mkdirSync(path.join(dir, 'config'));
+  fs.writeFileSync(path.join(dir, 'config/accounts.json'), '{"accounts":[]}');
   run();
   assert.equal(fs.existsSync(path.join(dir, 'data/email-mcp.db')), true);
   fs.writeFileSync(path.join(dir, '.env'), 'SQLITE_DB_PATH=./from-file.db\n');
@@ -69,6 +72,72 @@ test('the CLI reads .env in the working directory, and the real environment wins
   run();
   // Never fall back to another database than the one that was asked for
   assert.throws(() => run({ ENV_FILE_PATH: './missing.env' }), /missing\.env/);
+});
+
+test('without a deployment in the working directory, everything uses the folder of the user', (t) => {
+  const user = tempDir(t);
+  const elsewhere = tempDir(t);
+  // Another project's settings
+  fs.writeFileSync(path.join(elsewhere, '.env'), 'PORT=1\nDATABASE_URL=x\n');
+  const home = path.join(user, {
+    win32: 'AppData/Local/email-mcp-server',
+    darwin: 'Library/Application Support/email-mcp-server',
+  }[process.platform as string] ?? '.local/share/email-mcp-server');
+  const env = cleanEnv({ HOME: user, USERPROFILE: user, LOCALAPPDATA: path.join(user, 'AppData', 'Local'), XDG_DATA_HOME: '' });
+  const run = (file: string, args: string[] = [], extra: Record<string, string> = {}) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [file, ...args], { cwd: elsewhere, env: { ...env, ...extra }, encoding: 'utf8' });
+    return { status, output: stdout + stderr };
+  };
+  const cli = compiled('cli/admin.js');
+
+  for (const missing of [run(cli, ['key', 'list']), run(compiled('index.js'))]) {
+    assert.equal(missing.status, 1);
+    assert.match(missing.output, /init/);
+    // The server's log is JSON, which doubles backslashes
+    assert.ok(missing.output.replaceAll('\\\\', '\\').includes(home), missing.output);
+  }
+  assert.equal(run(cli, ['help']).status, 0);
+  assert.equal(fs.existsSync(home), false);
+
+  const created = run(cli, ['init']);
+  assert.equal(created.status, 0, created.output);
+  assert.ok(created.output.includes(home), created.output);
+  const settings = fs.readFileSync(path.join(home, '.env'), 'utf8');
+  const key = /^CREDENTIALS_MASTER_KEY=(.+)$/m.exec(settings)![1]!;
+  assert.equal(Buffer.from(key, 'base64').length, 32);
+  assert.ok(!created.output.includes(key));
+  if (process.platform !== 'win32') {
+    for (const name of ['', '.env', 'config/accounts.json']) assert.equal(fs.statSync(path.join(home, name)).mode & 0o077, 0, name);
+  }
+  // A second run changes nothing
+  assert.equal(run(cli, ['init']).status, 0);
+  assert.equal(fs.readFileSync(path.join(home, '.env'), 'utf8'), settings);
+
+  assert.equal(run(cli, ['key', 'list']).status, 0);
+  assert.equal(fs.existsSync(path.join(home, 'data/email-mcp.db')), true);
+  assert.match(run(script('m365-account.mjs'), ['enable', 'work', '1'.repeat(32), '2'.repeat(32)]).output, /run 'cert work' first/);
+  assert.deepEqual(fs.readdirSync(elsewhere), ['.env']);
+
+  // A folder of choice. A lost .env must not be replaced: its key is the only one that opens the credentials.
+  const chosen = path.join(user, 'chosen');
+  assert.equal(run(cli, ['init'], { EMAIL_MCP_HOME: chosen }).status, 0);
+  assert.equal(run(cli, ['key', 'list'], { EMAIL_MCP_HOME: chosen }).status, 0);
+  assert.equal(fs.existsSync(path.join(chosen, 'data/email-mcp.db')), true);
+  fs.writeFileSync(path.join(chosen, 'data/credentials.enc'), '{}');
+  fs.rmSync(path.join(chosen, '.env'));
+  const lost = run(cli, ['init'], { EMAIL_MCP_HOME: chosen });
+  assert.equal(lost.status, 1);
+  assert.match(lost.output, /CREDENTIALS_MASTER_KEY/);
+  assert.match(run(cli, ['key', 'list'], { EMAIL_MCP_HOME: path.join(user, 'typo') }).output, /typo/);
+});
+
+test('files that other users of the computer can read are reported', (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, '.env'), '', { mode: 0o600 });
+  assert.deepEqual(findExposedFiles(dir), []);
+  if (process.platform === 'win32') execFileSync('icacls', [path.join(dir, '.env'), '/grant', '*S-1-5-32-545:R'], { stdio: 'ignore' });
+  else fs.chmodSync(path.join(dir, '.env'), 0o644);
+  assert.deepEqual(findExposedFiles(dir), ['.env']);
 });
 
 test('the server starts from a folder with .env and stops cleanly', async (t) => {

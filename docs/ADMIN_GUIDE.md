@@ -222,7 +222,8 @@ npm run admin -- audit list --account admin --limit 30
 | `PORT` | `3840` | 服务端口 |
 | `HOST` | 同 `BIND_IP` | 裸机运行时的监听地址；Docker 内由 `docker-compose.yml` 固定为 `0.0.0.0` |
 | `APP_UID` / `APP_GID` | `1000` | 仅 Docker：容器运行用户，须与宿主机 `data/`、`config/`、`certs/` 的所有者一致 |
-| `ENV_FILE_PATH` | *(未设置)* | 若指定（例如 `/app/.env`），修改 Bind IP / Port 时同步更新 `.env`。不用 Docker 时，服务和 CLI 启动时也从这个文件读取设置，未指定则读当前目录的 `.env`；已有的环境变量优先 |
+| `EMAIL_MCP_HOME` | *(未设置)* | 仅用于不用 Docker 的部署，只能在环境变量中设置。指定存放 `.env`、`config/`、`data/`、`certs/` 的文件夹。未指定时，如果当前目录已有部署就用当前目录，否则用系统的标准位置（见 README）。`npm run admin -- init` 会创建这个文件夹并显示位置 |
+| `ENV_FILE_PATH` | *(未设置)* | 若指定（例如 `/app/.env`），修改 Bind IP / Port 时同步更新 `.env`。不用 Docker 时，服务和 CLI 启动时也从这个文件读取设置，未指定则读上述文件夹中的 `.env`；已有的环境变量优先 |
 
 ---
 
@@ -241,5 +242,6 @@ npm run admin -- audit list --account admin --limit 30
 - **邮件工具返回 `GMAIL_API_ERROR`**：用 `docker compose logs email-mcp-server | grep gmail_request_failed` 查看原因，其余规则与下面的 Graph 相同。Gmail 的授权与配置见 `scripts/setup-gmail-notes.md`。
 - **邮件工具返回 `IMAP_ERROR`、`SMTP_ERROR` 或 `MAIL_AUTH_FAILED`**：用 `docker compose logs email-mcp-server | grep -E 'imap_request_failed|smtp_send_failed'` 查看原因（日志只含错误码）。密码录入与配置见 `scripts/setup-imap-notes.md`。
 - **发送返回 `SEND_RESULT_UNKNOWN`**：邮件可能已经发出。先查看“已发送”文件夹，不要直接重发；在修改草稿或重启服务器之前，再次发送相同内容会被拒绝（`SEND_BLOCKED`），且不计入每日限额。
+- **日志出现 `files_readable_by_others`**：同一台电脑的其他用户可以读取列出的文件，其中有邮箱凭据的密钥。Linux/macOS 执行 `chmod 600 .env`、`chmod 700 data certs`；Windows 建议把文件夹移到自己的用户目录下。
 - **邮件工具返回 `MESSAGE_NOT_FOUND`**：邮件已不存在，或在移动、编辑后换了 ID。重新列出邮件，使用新的 ID。
 - **邮件工具返回 `GRAPH_API_ERROR`**：用 `docker compose logs email-mcp-server | grep graph_request_failed` 查看状态码、Graph 错误码和 `requestId`（日志不含邮箱地址、邮件 ID、搜索词或正文）。读取请求遇到网络错误或 `429/500/502/503/504` 时最多尝试 3 次；`Retry-After` 超过 5 秒则直接返回错误。写操作和发送从不自动重试，以免重复执行。每个邮箱最多同时发出 4 个请求（微软的上限），其余排队；若仍见 `ApplicationThrottled`，检查是否有其他程序共用同一个应用。
