@@ -12,6 +12,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 function parseArg(flag, fallback) {
   const idx = process.argv.indexOf(flag);
@@ -86,6 +87,31 @@ function writeEncryptedMap(map) {
 }
 
 /**
+ * Same lock as src/auth/file-lock.ts, copied because this script must run without a build. The
+ * server may be refreshing a token right now and would overwrite the new entry, or lose its own.
+ */
+async function withCredentialsLock(task) {
+  fs.mkdirSync(path.dirname(credentialsPath), { recursive: true, mode: 0o700 });
+  const lock = new DatabaseSync(`${credentialsPath}.lock`);
+  try {
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      try {
+        lock.exec('BEGIN IMMEDIATE');
+        break;
+      } catch (err) {
+        if (err.errcode !== 5) throw err; // 5 = SQLITE_BUSY
+        if (Date.now() > deadline) throw new Error('The credential store is in use. No token was saved; try again.');
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return task();
+  } finally {
+    lock.close();
+  }
+}
+
+/**
  * The provider reads and sends through `/me`, i.e. whichever account signed in. Refuse to store a
  * token for any mailbox other than the configured one.
  */
@@ -142,13 +168,15 @@ async function main() {
     const payload = await res.json();
     if (res.ok && payload.refresh_token) {
       await assertSignedInAs(payload.access_token, expectedEmail);
-      const map = readExistingMap();
-      map[credentialKey] = {
-        refreshToken: payload.refresh_token,
-        updatedAt: new Date().toISOString(),
-        accountHint: expectedEmail,
-      };
-      writeEncryptedMap(map);
+      await withCredentialsLock(() => {
+        const map = readExistingMap();
+        map[credentialKey] = {
+          refreshToken: payload.refresh_token,
+          updatedAt: new Date().toISOString(),
+          accountHint: expectedEmail,
+        };
+        writeEncryptedMap(map);
+      });
       console.log(`Saved encrypted refresh token for '${credentialKey}' to ${credentialsPath}`);
       console.log('Do NOT print, commit, or share credentials.enc or CREDENTIALS_MASTER_KEY.');
       return;

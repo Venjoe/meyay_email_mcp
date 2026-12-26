@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppError } from '../types.js';
+import { withFileLock } from './file-lock.js';
 
 export interface StoredCredential {
   /** Set for OAuth accounts. */
@@ -25,7 +26,8 @@ interface CredentialEnvelope {
 type CredentialMap = Record<string, StoredCredential>;
 
 /**
- * AES-256-GCM encrypted credential store with atomic writes and per-instance mutex.
+ * AES-256-GCM encrypted credential store with atomic writes. Changes are serialized by a
+ * mutex within this process and a file lock against others, such as the sign-in scripts.
  * Designed for safely rotating OAuth2 refresh tokens without race conditions.
  */
 export class EncryptedCredentialStore {
@@ -114,9 +116,11 @@ export class EncryptedCredentialStore {
 
   async set(key: string, credential: StoredCredential): Promise<void> {
     return this.withLock(async () => {
-      const map = this.readMapSync();
-      map[key] = credential;
-      this.writeMapAtomicSync(map);
+      await withFileLock(this.filePath, async () => {
+        const map = this.readMapSync();
+        map[key] = credential;
+        this.writeMapAtomicSync(map);
+      });
     });
   }
 
@@ -127,16 +131,18 @@ export class EncryptedCredentialStore {
     key: string,
     updater: (current: StoredCredential | null) => Promise<{ next?: StoredCredential; result: T }>
   ): Promise<T> {
-    return this.withLock(async () => {
-      const map = this.readMapSync();
-      const current = map[key] ?? null;
-      const { next, result } = await updater(current);
-      if (next) {
-        map[key] = next;
-        this.writeMapAtomicSync(map);
-      }
-      return result;
-    });
+    return this.withLock(() =>
+      withFileLock(this.filePath, async () => {
+        const map = this.readMapSync();
+        const current = map[key] ?? null;
+        const { next, result } = await updater(current);
+        if (next) {
+          map[key] = next;
+          this.writeMapAtomicSync(map);
+        }
+        return result;
+      })
+    );
   }
 
   has(key: string): boolean {

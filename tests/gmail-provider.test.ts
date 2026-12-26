@@ -69,6 +69,7 @@ function fakeGmail(t: TestContext) {
   const files = new Map<string, string>();
   const calls: Array<{ method: string; path: string; url: URL; body: string }> = [];
   let next = 1;
+  let onSend = (): Response => Response.json({});
   const add = (payload: MailPart, labelIds: string[], extra: Partial<Stored> = {}) => {
     const id = `m${next++}`;
     messages.set(id, { id, threadId: `t${id}`, labelIds, internalDate: '1766500000500', snippet: 'a &amp; b', payload, ...extra });
@@ -128,7 +129,7 @@ function fakeGmail(t: TestContext) {
       if (action === 'trash') message.labelIds.push('TRASH');
       return Response.json(present(message));
     }
-    if (kind === 'drafts' && id === 'send') return Response.json({});
+    if (kind === 'drafts' && id === 'send') return onSend();
     if (kind === 'drafts' && method === 'GET' && !id) {
       return Response.json({ drafts: [...drafts].map(([d, m]) => ({ id: d, message: { id: m } })) });
     }
@@ -154,7 +155,7 @@ function fakeGmail(t: TestContext) {
     { getAccessToken: async () => 'token', checkReadiness: () => ({ ok: true, detail: 'ok' }) },
     { gmailBaseUrl: 'https://gmail.test', defaultMaxChars: 1000, retryBaseDelayMs: 1 }
   );
-  return { provider, messages, drafts, labels, calls, add };
+  return { provider, messages, drafts, labels, calls, add, onSend: (fn: typeof onSend) => (onSend = fn) };
 }
 
 const h = (headers: Record<string, string>) => Object.entries(headers).map(([name, value]) => ({ name, value }));
@@ -475,4 +476,52 @@ test('token refresh needs a credential for the configured mailbox', async (t) =>
   assert.deepEqual(await store.get('gmail'), credential);
   status = 400;
   await assert.rejects(() => new GoogleOAuthTokenProvider(account, store).getAccessToken(), /expired or was revoked/);
+});
+
+test('a draft with alternatives the review does not show is sent as reviewed', async (t) => {
+  const { provider, drafts, calls, add } = fakeGmail(t);
+  const payload = richMail();
+  payload.headers = h({ From: SELF, To: 'a@x.test', Bcc: 'b@x.test', Subject: 'S' });
+  drafts.set('r1', add(payload, ['DRAFT']));
+  const draft = await provider.getDraft('r1');
+  assert.match(draft.body, /<b>html<\/b>/);
+  await provider.sendDraft('r1');
+
+  const sent = calls.at(-1)!;
+  assert.equal(sent.url.pathname, '/upload/gmail/v1/users/me/drafts/send');
+  assert.match(sent.body, /"id":"r1"/);
+  assert.match(sent.body, new RegExp(`"threadId":"t${drafts.get('r1')}"`));
+  const mime = sent.body.slice(sent.body.indexOf('message/rfc822\r\n\r\n') + 18);
+  const parts: MailPart[] = [];
+  const visit = (part: MailPart) => (part.parts ? part.parts.forEach(visit) : parts.push(part));
+  const root = parseMime(mime);
+  visit(root);
+  assert.deepEqual(parts.map((p) => p.mimeType), ['text/html', 'image/png', 'application/pdf', 'application/octet-stream']);
+  assert.equal(Buffer.from(parts[0]!.body!.data!, 'base64url').toString().replace(/\r\n/g, '\n'), draft.body);
+  assert.equal(root.headers!.find((x) => x.name === 'Bcc')?.value, 'b@x.test');
+});
+
+test('an unconfirmed Gmail send is reported as unknown and blocked until the draft is edited', async (t) => {
+  const { provider, calls, onSend } = fakeGmail(t);
+  const sends = () => calls.filter((c) => c.path === '/drafts/send').length;
+  const { draftId } = await provider.createDraft({ to: ['a@x.test'], subject: 'S', body: 'x' }, false);
+  onSend(() => {
+    throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+  });
+  await assert.rejects(() => provider.sendDraft(draftId), hasCode('SEND_RESULT_UNKNOWN'));
+  onSend(() => Response.json({}));
+  await assert.rejects(() => provider.sendDraft(draftId), hasCode('SEND_RESULT_UNKNOWN'));
+  assert.equal(sends(), 1);
+  await provider.updateDraft(draftId, { body: 'y' }, false);
+  // Accepted, then the connection broke while the answer was read: that is a success
+  onSend(() => new Response(new ReadableStream({ start: (c) => c.error(new TypeError('terminated')) })));
+  await provider.sendDraft(draftId);
+  assert.equal(sends(), 2);
+});
+
+test('text-only mail read as HTML is escaped', async (t) => {
+  const { provider, add } = fakeGmail(t);
+  const id = add(textPart('1 < 2 <script>x</script>\nend'), ['INBOX']);
+  const { body } = await provider.getMessage(id, { bodyFormat: 'html' });
+  assert.equal(body, '1 &lt; 2 &lt;script&gt;x&lt;/script&gt;<br>\nend');
 });

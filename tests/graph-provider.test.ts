@@ -245,17 +245,18 @@ test('writes and sends are never retried', async (t) => {
   const calls = stubGraph(t, (key) => (key.startsWith('GET') ? { id: 'm', parentFolderId: 'f', isDraft: true } : fail()));
   const provider = makeProvider();
   const writes = () => calls.filter((c) => !c.key.startsWith('GET')).length;
-  const run = async () => {
-    await assert.rejects(() => provider.sendDraft('d'));
+  // An unconfirmed send blocks its draft, so each run sends another one
+  const run = async (draftId: string) => {
+    await assert.rejects(() => provider.sendDraft(draftId));
     await assert.rejects(() => provider.moveMessage('m', 'archive'));
     await assert.rejects(() => provider.deleteDraft('d'));
   };
-  await run();
+  await run('d1');
   assert.equal(writes(), 3);
   fail = () => {
     throw new TypeError('fetch failed');
   };
-  await run();
+  await run('d2');
   assert.equal(writes(), 6);
   assert.ok(logs.every((l) => JSON.parse(l).willRetry === false));
 });
@@ -381,4 +382,63 @@ test('each mailbox has at most 4 Graph requests open, including while bodies are
   assert.deepEqual([...peak.values()], [4, 4]);
   // Failed requests must give their slot back
   assert.ok((await load(work)).every((r) => r.status === 'fulfilled'));
+});
+
+test('getMessage lists attachments from every page', async (t) => {
+  const file = (id: string) => ({ id, name: id, contentType: 'text/plain', size: 1 });
+  stubGraph(t, (_key, url) =>
+    url.searchParams.has('$skiptoken')
+      ? { value: [file('a2')] }
+      : { id: 'm', attachments: [file('a1')], 'attachments@odata.nextLink': `${BASE}/users/x/messages/m/attachments?$skiptoken=2` }
+  );
+  assert.deepEqual((await makeProvider().getMessage('m')).attachments.map((a) => a.id), ['a1', 'a2']);
+});
+
+test('a draft shows its real sender, and a different sender changes the hash', async (t) => {
+  let from: object | undefined;
+  const calls = stubGraph(t, () => ({ id: 'd', isDraft: true, subject: 'S', body: { contentType: 'text', content: 'x' }, from }));
+  const provider = makeProvider();
+  const plain = await provider.getDraft('d');
+  assert.equal(plain.from, 'owner@work.example');
+  assert.match(calls[0]!.url.searchParams.get('$select')!, /(^|,)from(,|$)/);
+  from = { emailAddress: { address: 'Owner@Work.example' } };
+  assert.equal((await provider.getDraft('d')).contentSha256, plain.contentSha256);
+  from = { emailAddress: { address: 'boss@work.example' } };
+  const other = await provider.getDraft('d');
+  assert.equal(other.from, 'boss@work.example');
+  assert.notEqual(other.contentSha256, plain.contentSha256);
+});
+
+test('an unconfirmed send is reported as unknown and blocked until the draft is edited', async (t) => {
+  captureLogs(t);
+  const lost = (code: string) => (): Response => {
+    throw new TypeError('fetch failed', { cause: { code } });
+  };
+  let answer = lost('UND_ERR_SOCKET');
+  let sends = 0;
+  stubGraph(t, (key) => {
+    if (!key.endsWith('/send')) return { id: 'd', isDraft: true };
+    sends += 1;
+    return answer();
+  });
+  const provider = makeProvider();
+  await assert.rejects(() => provider.sendDraft('d'), hasCode('SEND_RESULT_UNKNOWN'));
+  answer = () => new Response(null, { status: 202 });
+  await assert.rejects(() => provider.sendDraft('d'), hasCode('SEND_RESULT_UNKNOWN'));
+  assert.equal(sends, 1);
+  await provider.updateDraft('d', { subject: 'new' }, false);
+  await provider.sendDraft('d');
+  assert.equal(sends, 2);
+
+  // The server may have acted before it, or a gateway in front of it, reported an error
+  answer = () => graphError(504);
+  await assert.rejects(() => makeProvider().sendDraft('d'), hasCode('SEND_RESULT_UNKNOWN'));
+
+  // Refused, or never connected: certainly not sent, so trying again is fine
+  for (const failure of [() => graphError(403), () => graphError(429), lost('ECONNREFUSED'), lost('ENOTFOUND')]) {
+    answer = failure;
+    await assert.rejects(() => provider.sendDraft('d'), hasCode('GRAPH_API_ERROR'));
+  }
+  answer = () => new Response(null, { status: 202 });
+  await provider.sendDraft('d');
 });

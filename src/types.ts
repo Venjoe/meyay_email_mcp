@@ -90,6 +90,8 @@ export interface ImapPasswordAccountConfig {
   smtpPort: number;
   /** Entry in the encrypted store that holds the app password. */
   credentialKey: string;
+  /** Name (or parent domain) with which the receiving server signs its Authentication-Results headers. */
+  trustedAuthservId?: string;
   autoCcSelf: boolean;
   dailySendLimit: number;
   enabled: boolean;

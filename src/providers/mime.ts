@@ -177,6 +177,12 @@ export function leafParts(root: MailPart | undefined): { body: MailPart[]; files
   return { body, files };
 }
 
+/** Whether the message carries versions of its body that readBody leaves out. */
+export function hasHiddenAlternatives(part: MailPart | undefined): boolean {
+  if (/^(?:multipart\/alternative|text\/x-amp-html)$/i.test(part?.mimeType ?? '')) return true;
+  return Boolean(part && isMultipart(part) && part.parts?.some(hasHiddenAlternatives));
+}
+
 /** Attachment IDs change with every read in Gmail; part IDs do not. */
 export function filePartId(part: MailPart): string {
   return part.partId || '0';

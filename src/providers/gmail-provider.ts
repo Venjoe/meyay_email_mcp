@@ -38,6 +38,7 @@ import {
   contentIdOf,
   decodeHeaderWords,
   filePartId,
+  hasHiddenAlternatives,
   headerOf,
   isInlineFile,
   leafParts,
@@ -45,8 +46,9 @@ import {
   readBody,
   type MailPart,
   type OutgoingFile,
+  type OutgoingMessage,
 } from './mime.js';
-import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, stripHtmlToText } from './shared.js';
+import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, sendResultUnknown, stripHtmlToText } from './shared.js';
 
 const MAX_CONCURRENT_REQUESTS = 4;
 const SUMMARY_HEADERS = ['From', 'To', 'Subject', 'Message-ID'];
@@ -122,6 +124,8 @@ export class GmailProvider implements MailProvider {
   private readonly defaultMaxChars: number;
   private readonly client: MailApiClient;
   private readonly cursors: CursorCodec<ListCursor>;
+  /** Message IDs of drafts that may already be out. Editing a draft gives it a new message ID. */
+  private readonly unconfirmedSends = new Set<string>();
 
   constructor(
     account: GmailOAuthAccountConfig,
@@ -146,7 +150,7 @@ export class GmailProvider implements MailProvider {
   private async request<T>(
     method: string,
     path: string,
-    options?: { json?: unknown; upload?: { contentType: string; body: string } }
+    options?: { json?: unknown; upload?: { contentType: string; body: string }; sending?: boolean }
   ): Promise<T> {
     const token = await this.tokenProvider.getAccessToken();
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
@@ -160,7 +164,10 @@ export class GmailProvider implements MailProvider {
     }
     const url = `${this.baseUrl}${options?.upload ? '/upload' : ''}/gmail/v1/users/me${path}`;
     return this.client.withRequestSlot(async () => {
-      const text = await this.client.fetch(method, url, path, init, (res) => res.text());
+      const sending = options?.sending;
+      // An accepted sending stays accepted if the connection breaks while its answer is read
+      const read = (res: Response) => (sending ? res.text().then(() => '', () => '') : res.text());
+      const text = await this.client.fetch(method, url, path, init, read, { sending });
       return text ? (JSON.parse(text) as T) : (undefined as T);
     });
   }
@@ -546,23 +553,28 @@ export class GmailProvider implements MailProvider {
     return this.snapshot(draft, await this.loadBody(draft.message));
   }
 
+  /** Request body that carries a draft's metadata and its new content. */
+  private mimeUpload(metadata: object, message: OutgoingMessage): { contentType: string; body: string } {
+    const mime = buildMime(message);
+    assertMessageFits(mime);
+    const boundary = `upload_${crypto.randomBytes(18).toString('hex')}`;
+    return {
+      contentType: `multipart/related; boundary=${boundary}`,
+      body:
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+        `--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n${mime}\r\n--${boundary}--`,
+    };
+  }
+
   /** Saves and re-reads the draft, so the hash covers what send_draft will verify later. */
   private async saveDraft(
     { message, autoCcApplied }: ComposedMessage,
     options: { draftId?: string; threadId?: string } = {}
   ): Promise<DraftSnapshot> {
-    const mime = buildMime(message);
-    assertMessageFits(mime);
-    const boundary = `upload_${crypto.randomBytes(18).toString('hex')}`;
-    const metadata = JSON.stringify({ message: options.threadId ? { threadId: options.threadId } : {} });
+    const metadata = { message: options.threadId ? { threadId: options.threadId } : {} };
     const path = options.draftId ? `/drafts/${encodeURIComponent(options.draftId)}` : '/drafts';
     const saved = await this.request<GmailDraft>(options.draftId ? 'PUT' : 'POST', `${path}?uploadType=multipart`, {
-      upload: {
-        contentType: `multipart/related; boundary=${boundary}`,
-        body:
-          `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
-          `--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n${mime}\r\n--${boundary}--`,
-      },
+      upload: this.mimeUpload(metadata, message),
     });
     return { ...(await this.getDraft(saved.id)), autoCcApplied };
   }
@@ -610,8 +622,29 @@ export class GmailProvider implements MailProvider {
     await this.request('POST', `/messages/${encodeURIComponent(draft.message.id)}/trash`);
   }
 
+  /**
+   * Sends what the reviewer saw. A draft whose parts the snapshot does not all show, such as a
+   * differing text version, is rebuilt from the snapshot; Gmail replaces its content while sending.
+   */
   async sendDraft(draftId: string): Promise<void> {
     const draft = await this.loadDraft(draftId);
-    await this.request('POST', '/drafts/send', { json: { id: draft.id } });
+    const { id, message } = draft;
+    if (this.unconfirmedSends.has(message.id)) throw sendResultUnknown();
+    try {
+      if (!hasHiddenAlternatives(message.payload)) {
+        await this.request('POST', '/drafts/send', { json: { id }, sending: true });
+        return;
+      }
+      const loaded = await this.loadBody(message);
+      const files = await this.downloadFiles(message.id, loaded.files);
+      const reviewed = composeUpdate(this.snapshot(draft, loaded), loaded.payload, files, {}, this.email, false);
+      await this.request('POST', '/drafts/send?uploadType=multipart', {
+        upload: this.mimeUpload({ id, message: { threadId: message.threadId } }, reviewed.message),
+        sending: true,
+      });
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') this.unconfirmedSends.add(message.id);
+      throw err;
+    }
   }
 }

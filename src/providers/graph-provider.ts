@@ -34,6 +34,7 @@ import {
   UNTRUSTED_CONTENT_NOTICE,
   filterByRecipient,
   normalizeTimestamp,
+  sendResultUnknown,
   stripHtmlToText,
   withAutoCc,
 } from './shared.js';
@@ -163,6 +164,8 @@ export class GraphMailProvider implements MailProvider {
   private readonly client: MailApiClient;
   private readonly wellKnownIdCache = new Map<string, string>();
   private readonly cursors: CursorCodec<CursorPayload>;
+  /** Drafts that may already be out. They must be edited before they can be sent again. */
+  private readonly unconfirmedSends = new Set<string>();
 
   constructor(
     account: GraphAppCertAccountConfig | GraphDelegatedOAuthAccountConfig,
@@ -193,7 +196,7 @@ export class GraphMailProvider implements MailProvider {
   private async request<T>(
     method: string,
     relativeUrl: string,
-    options?: { body?: unknown; headers?: Record<string, string>; expectEmpty?: boolean }
+    options?: { body?: unknown; headers?: Record<string, string>; expectEmpty?: boolean; sending?: boolean }
   ): Promise<T> {
     const token = await this.tokenProvider.getAccessToken();
     const url = relativeUrl.startsWith('http')
@@ -219,7 +222,7 @@ export class GraphMailProvider implements MailProvider {
         // succeeded, so losing the connection now does not matter.
         await res.arrayBuffer().catch(() => {});
         return '';
-      });
+      }, { sending: options?.sending });
       return text ? (JSON.parse(text) as T) : (undefined as T);
     });
   }
@@ -233,6 +236,12 @@ export class GraphMailProvider implements MailProvider {
     } catch (err) {
       return { ok: false, detail: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /** All attachments of an expanded message: Graph returns only the first page with the message. */
+  private async allAttachments(msg: GraphMessage): Promise<GraphAttachment[]> {
+    const moreLink = msg['attachments@odata.nextLink'];
+    return [...(msg.attachments ?? []), ...(moreLink ? await this.collectPages<GraphAttachment>(moreLink) : [])];
   }
 
   /** Follows @odata.nextLink until every item of a collection has been read. */
@@ -468,7 +477,7 @@ export class GraphMailProvider implements MailProvider {
     const bodyTruncated = effectiveBody.length > maxChars;
     const truncatedBody = bodyTruncated ? effectiveBody.slice(0, maxChars) : effectiveBody;
 
-    const attachments: AttachmentMeta[] = (msg.attachments ?? []).map((a) => ({
+    const attachments: AttachmentMeta[] = (await this.allAttachments(msg)).map((a) => ({
       id: a.id,
       name: a.name ?? 'unnamed',
       contentType: a.contentType ?? 'application/octet-stream',
@@ -578,11 +587,12 @@ export class GraphMailProvider implements MailProvider {
       msg.body?.contentType?.toLowerCase() === 'html' ? 'html' : 'text';
     const body = msg.body?.content ?? '';
     const subject = msg.subject ?? '';
+    const from = mapRecipient(msg.from)?.address ?? this.email;
 
     return {
       draftId: msg.id,
       account: this.accountAlias,
-      from: this.email,
+      from,
       to,
       cc,
       bcc,
@@ -600,6 +610,7 @@ export class GraphMailProvider implements MailProvider {
         bodyType,
         body,
         attachments,
+        from: from.toLowerCase() === this.email.toLowerCase() ? undefined : from,
       }),
       createdAt: msg.createdDateTime,
       lastModifiedAt: msg.lastModifiedDateTime,
@@ -681,17 +692,12 @@ export class GraphMailProvider implements MailProvider {
   async getDraft(draftId: string): Promise<DraftSnapshot> {
     const msg = await this.request<GraphMessage>(
       'GET',
-      `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}?$select=id,isDraft,subject,toRecipients,ccRecipients,bccRecipients,body,createdDateTime,lastModifiedDateTime&$expand=attachments($select=id,name,contentType,size,isInline,lastModifiedDateTime)`
+      `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}?$select=id,isDraft,subject,from,toRecipients,ccRecipients,bccRecipients,body,createdDateTime,lastModifiedDateTime&$expand=attachments($select=id,name,contentType,size,isInline,lastModifiedDateTime)`
     );
     if (!msg.isDraft) {
       throw new AppError('NOT_A_DRAFT', `Message '${draftId}' is not a draft.`, 400);
     }
-    const moreLink = msg['attachments@odata.nextLink'];
-    const attachments = [
-      ...(msg.attachments ?? []),
-      ...(moreLink ? await this.collectPages<GraphAttachment>(moreLink) : []),
-    ].map(mapDraftAttachment);
-    return this.toDraftSnapshot(msg, attachments);
+    return this.toDraftSnapshot(msg, (await this.allAttachments(msg)).map(mapDraftAttachment));
   }
 
   async updateDraft(draftId: string, input: Partial<DraftInput>, autoCcSelf: boolean): Promise<DraftSnapshot> {
@@ -719,6 +725,7 @@ export class GraphMailProvider implements MailProvider {
     await this.request('PATCH', `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}`, {
       body: patch,
     });
+    this.unconfirmedSends.delete(draftId);
 
     const latest = await this.getDraft(draftId);
     return { ...latest, autoCcApplied };
@@ -733,8 +740,15 @@ export class GraphMailProvider implements MailProvider {
   }
 
   async sendDraft(draftId: string): Promise<void> {
-    await this.request('POST', `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}/send`, {
-      expectEmpty: true,
-    });
+    if (this.unconfirmedSends.has(draftId)) throw sendResultUnknown();
+    try {
+      await this.request('POST', `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}/send`, {
+        expectEmpty: true,
+        sending: true,
+      });
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') this.unconfirmedSends.add(draftId);
+      throw err;
+    }
   }
 }

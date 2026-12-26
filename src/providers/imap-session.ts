@@ -2,6 +2,7 @@ import { ImapFlow } from 'imapflow';
 import SMTPConnection from 'nodemailer/lib/smtp-connection';
 import type { EncryptedCredentialStore } from '../auth/crypto-store.js';
 import { AppError, type ImapPasswordAccountConfig } from '../types.js';
+import { sendResultUnknown } from './shared.js';
 
 const IDLE_CLOSE_MS = 60_000;
 /** Servers lock accounts after repeated failed logins, so do not hammer them with a bad password. */
@@ -36,14 +37,6 @@ export interface MailSession {
 }
 
 const setupHint = (alias: string) => `Run scripts/imap-password.mjs --account ${alias} to store an app password.`;
-
-export function sendResultUnknown(): AppError {
-  return new AppError(
-    'SEND_RESULT_UNKNOWN',
-    'The connection was lost while sending, so the message may or may not have been sent. Check the sent folder and ask the user before sending anything again.',
-    502
-  );
-}
 
 export function checkImapReadiness(
   account: ImapPasswordAccountConfig,

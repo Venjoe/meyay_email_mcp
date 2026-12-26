@@ -1,9 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AppError } from '../types.js';
+import { sendResultUnknown } from './shared.js';
 
 const MAX_READ_ATTEMPTS = 3;
 const MAX_RETRY_AFTER_MS = 5_000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+/** Failures to connect at all: the request certainly never reached the server. */
+const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 /** Google reports throttling as 403 with one of these reasons. */
 const RETRYABLE_CODES = new Set(['rateLimitExceeded', 'userRateLimitExceeded']);
 
@@ -77,13 +80,15 @@ export class MailApiClient {
    * Performs one API call and logs every failure. Only GET is retried: a write or send may have
    * taken effect even though its response was an error or got lost, so repeating it is unsafe.
    * `read` consumes the response body here, so a connection lost meanwhile is handled the same way.
+   * With `sending`, a failure that leaves open whether the mail went out is SEND_RESULT_UNKNOWN.
    */
   async fetch<T>(
     method: string,
     url: string,
     label: string,
     init: RequestInit,
-    read: (res: Response) => Promise<T>
+    read: (res: Response) => Promise<T>,
+    { sending = false } = {}
   ): Promise<T> {
     const { service, account } = this.options;
     const name = service.toLowerCase();
@@ -110,7 +115,15 @@ export class MailApiClient {
       } catch (err) {
         if (err instanceof AppError) throw err;
         log(canRetry, { networkError: networkErrorName(err) });
-        if (!canRetry) throw err;
+        if (!canRetry) {
+          if (!sending) throw err;
+          if (!NOT_CONNECTED.has(networkErrorName(err))) throw sendResultUnknown();
+          throw new AppError(
+            `${service.toUpperCase()}_API_ERROR`,
+            `Could not connect to ${service} (${networkErrorName(err)}). The message was not sent.`,
+            502
+          );
+        }
         await sleep(delayMs);
         continue;
       }
@@ -137,6 +150,8 @@ export class MailApiClient {
         networkError,
       });
       if (!willRetry) {
+        // A 4xx is a refusal. After a 5xx the server, or one behind a gateway, may still have sent it.
+        if (sending && res.status >= 500) throw sendResultUnknown();
         throw new AppError(
           `${service.toUpperCase()}_API_ERROR`,
           `${service} ${method} ${label} failed (${res.status}): ${text.slice(0, 500)}`,

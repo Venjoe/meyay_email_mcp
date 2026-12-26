@@ -48,7 +48,9 @@ All Microsoft mailboxes share a single `GraphMailProvider` implementation behind
 - The Graph and Gmail providers share `MailApiClient`: at most 4 concurrent requests per mailbox, retries for reads only, and failure logs without mail content.
 - `ImapProvider` covers Yahoo and other servers with `MOVE` and `UIDPLUS`. `ImapSession` keeps one connection per mailbox, runs operations one at a time, closes it after a minute without use, and repeats only reads after a lost connection.
 - IMAP message IDs hold folder, UIDVALIDITY and UID, so an outdated ID is reported as not found instead of reaching another message. Stored messages never change in IMAP, so the draft ID itself is part of the draft hash.
-- SMTP sending rebuilds the message from the reviewed snapshot. A connection lost after the hand-over gives `SEND_RESULT_UNKNOWN`: it is audited as an error, never repeated, and the draft stays blocked until it is edited or the server restarts.
+- SMTP sending rebuilds the message from the reviewed snapshot. Gmail drafts with alternative versions of the body, which the snapshot does not show, are rebuilt the same way.
+- A send without a clear answer (a connection lost after the hand-over, or an HTTP 5xx) gives `SEND_RESULT_UNKNOWN` with every provider: it is audited as an error, counts towards the daily limit, is never repeated, and the draft stays blocked until it is edited or the server restarts.
+- Graph drafts can name another sender (`from`). The snapshot shows it, and it is part of the draft hash when it differs from the account's address.
 - `src/providers/compose.ts` holds the reply, forward and draft rules that Gmail and IMAP share.
 - Other mailboxes can be added with another `MailProvider` implementation.
 
@@ -67,7 +69,7 @@ Personal Microsoft accounts do not support App-Only auth. On a headless server w
 5. **Explicit `account` required**: No default account exists, preventing cross-account mix-ups (e.g., sending a corporate draft from a personal mailbox).
 6. **Allowlist hard protection + anti-spoofing override**:
    - Moving an allowlisted sender to `junk`/`trash` is rejected (`403 ALLOWLIST_PROTECTED`), including via raw folder IDs, subfolders, and `undo_move`.
-   - Protection requires positive authentication of the From domain (`dmarc=pass`/`bestguesspass` or `compauth=pass` in the receiving server's header). Missing or inconclusive results grant no trust.
+   - Protection requires positive authentication of the From domain (`dmarc=pass`/`bestguesspass` or `compauth=pass` in the receiving server's header). Missing or inconclusive results grant no trust. Only the topmost `Authentication-Results` header counts. For IMAP it must also carry the name configured as `trustedAuthservId`; without that setting, IMAP mail is never treated as verified.
    - Allowlist rules match only `email`, `domain`, and `subdomain`; Reply-To and Subject are sender-controlled.
    - If SPF, DKIM, or DMARC fails, the server treats it as potential spoofing and **removes** allowlist protection while escalating security risk to `critical` (`spoofing_critical`).
 7. **Deterministic security analysis**: `analyze_message_security` runs purely on headers, HTML structure, attachment names, and SQLite policy rules. It never fetches links, never executes scripts, and never opens attachments.
@@ -81,6 +83,7 @@ Personal Microsoft accounts do not support App-Only auth. On a headless server w
 - `src/config.ts` — Zod validation for env, `accounts.json`, and `clients.json`.
 - `src/auth/rbac.ts` — Timing-safe SHA-256 Bearer auth and scope/account assertions.
 - `src/auth/crypto-store.ts` — AES-256-GCM encrypted store with atomic writes and mutex.
+- `src/auth/file-lock.ts` — lock (`credentials.enc.lock`) that keeps the server and the sign-in scripts from overwriting each other's changes.
 - `src/auth/google-auth.ts` — Gmail OAuth2 token refresh, bound to the configured mailbox.
 - `src/auth/graph-auth.ts` — MSAL App-Only certificate provider + MSA delegated OAuth2 provider.
 - `src/db/` — `node:sqlite` schema initialization, `PolicyStore`, `AuditStore`, `DraftStore`.

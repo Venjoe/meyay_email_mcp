@@ -84,7 +84,7 @@ export function addressesOf(payload: MailPart | undefined, name: string): string
 }
 
 export function bodyAs(format: 'text' | 'html', { text, html }: { text?: string; html?: string }): string {
-  if (format === 'html') return html ?? text ?? '';
+  if (format === 'html') return html ?? textToHtml(text ?? '');
   if (text?.trim()) return text;
   return html ? stripHtmlToText(html) : (text ?? '');
 }

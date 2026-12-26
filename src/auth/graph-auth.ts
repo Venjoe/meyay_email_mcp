@@ -137,6 +137,15 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
         );
       }
 
+      // `/me` is whichever mailbox authorized the token, so it must be the configured one
+      if (current.accountHint?.toLowerCase() !== this.config.email.toLowerCase()) {
+        throw new AppError(
+          'CREDENTIAL_ACCOUNT_MISMATCH',
+          `The stored authorization for '${this.config.alias}' belongs to a different mailbox. Run scripts/hotmail-oauth.mjs to authorize.`,
+          503
+        );
+      }
+
       const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(this.config.tenantId)}/oauth2/v2.0/token`;
       const body = new URLSearchParams({
         client_id: this.config.clientId,
@@ -172,7 +181,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
           next: {
             refreshToken: payload.refresh_token,
             updatedAt: new Date().toISOString(),
-            accountHint: current.accountHint ?? this.config.email,
+            accountHint: current.accountHint,
           },
           result: payload.access_token,
         };

@@ -70,14 +70,19 @@ function domainMatches(domain: string | null, base: string): boolean {
   return d === b || d.endsWith(`.${b}`);
 }
 
-export function parseAuthSignals(headers: MessageHeader[]): AuthSignals {
+/**
+ * Reads the verdicts of the receiving server from the topmost Authentication-Results header. Lower
+ * ones and ARC copies come from earlier hops or the sender, so they count neither for nor against.
+ *
+ * `authservId` is the receiving server's name (its subdomains match too), or null if unknown. Leave
+ * it out only for services that always add this header themselves, as Microsoft and Gmail do.
+ */
+export function parseAuthSignals(headers: MessageHeader[], authservId?: string | null): AuthSignals {
   const receiverResults = getHeaderValues(headers, 'Authentication-Results');
-  const values = [...receiverResults, ...getHeaderValues(headers, 'ARC-Authentication-Results')];
-  const combined = values.join(' ; ');
-  const lower = combined.toLowerCase();
+  const receiver = (receiverResults[0] ?? '').toLowerCase();
 
-  const matchField = (field: string, source = lower): string | undefined => {
-    const m = source.match(new RegExp(`(?:^|[;\\s])${field}=([a-z]+)`));
+  const matchField = (field: string): string | undefined => {
+    const m = receiver.match(new RegExp(`(?:^|[;\\s])${field}=([a-z]+)`));
     return m?.[1];
   };
 
@@ -103,12 +108,10 @@ export function parseAuthSignals(headers: MessageHeader[]): AuthSignals {
       : 'unknown';
 
   // SPF/DKIM alone only authenticate the envelope or signing domain; DMARC and compauth tie the
-  // result to the visible From domain. Trust just the topmost Authentication-Results header (added
-  // by the receiving server): lower ones and ARC copies may have been supplied by the sender.
-  const receiver = (receiverResults[0] ?? '').toLowerCase();
-  const receiverDmarc = matchField('dmarc', receiver);
-  const fromDomainVerified =
-    receiverDmarc === 'pass' || receiverDmarc === 'bestguesspass' || matchField('compauth', receiver) === 'pass';
+  // result to the visible From domain.
+  const issuer = receiver.match(/^\s*([^\s;()=]+)(?=\s|;|$)/)?.[1] ?? null;
+  const fromReceiver = authservId === undefined || (authservId !== null && domainMatches(issuer, authservId));
+  const fromDomainVerified = fromReceiver && (dmarc === 'pass' || dmarc === 'bestguesspass' || compauth === 'pass');
 
   return {
     spf,
@@ -116,7 +119,7 @@ export function parseAuthSignals(headers: MessageHeader[]): AuthSignals {
     dmarc,
     compauth,
     fromDomainVerified,
-    rawAuthenticationResults: values[0],
+    rawAuthenticationResults: receiverResults[0] ?? getHeaderValues(headers, 'ARC-Authentication-Results')[0],
   };
 }
 
@@ -239,10 +242,11 @@ function extractReturnPathDomain(headers: MessageHeader[]): string | null {
 export function analyzeMessageSecurity(
   account: string,
   message: MessageDetail,
-  policyMatch: PolicyMatchResult
+  policyMatch: PolicyMatchResult,
+  authservId?: string | null
 ): SecurityAnalysisResult {
   const headers = message.internetMessageHeaders ?? [];
-  const auth = parseAuthSignals(headers);
+  const auth = parseAuthSignals(headers, authservId);
   const ms = parseMicrosoftAntispamSignals(headers);
 
   const signals: string[] = [];

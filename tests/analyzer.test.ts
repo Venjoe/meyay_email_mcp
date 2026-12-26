@@ -189,3 +189,24 @@ test('brand impersonation matches whole words only', () => {
   for (const name of ['Purchase Dept', 'Applegate Farms', 'Pineapple Co']) assert.equal(hit(name), false, name);
   for (const name of ['Chase Bank', 'AppleID Support', 'PayPal', 'Microsoft365', 'BANK OF AMERICA']) assert.equal(hit(name), true, name);
 });
+
+test('verdicts come from the topmost Authentication-Results header only', () => {
+  const parse = (...values: string[]) =>
+    parseAuthSignals(values.map((value) => ({ name: 'Authentication-Results', value })));
+  const verified = parse('mx.test; dmarc=pass', 'old.test; spf=fail; dkim=fail; compauth=fail');
+  assert.deepEqual([verified.spf, verified.dkim, verified.dmarc, verified.compauth], ['unknown', 'unknown', 'pass', 'unknown']);
+  assert.equal(parse('mx.test; dmarc=fail', 'old.test; dmarc=pass; spf=pass').spf, 'unknown');
+  assert.equal(parseAuthSignals([{ name: 'ARC-Authentication-Results', value: 'i=1; x; spf=pass' }]).spf, 'unknown');
+});
+
+test('without a known receiving server, authentication results grant no trust', () => {
+  const verified = (value: string, authservId: string | null) =>
+    parseAuthSignals([{ name: 'Authentication-Results', value }], authservId).fromDomainVerified;
+  assert.equal(verified('mx.mail.test; dmarc=pass', null), false);
+  assert.equal(verified('mx.mail.test; dmarc=pass', 'MX.mail.test'), true);
+  assert.equal(verified('mx.mail.test 1; dmarc=pass', 'mail.test'), true);
+  assert.equal(verified('evilmail.test; dmarc=pass', 'mail.test'), false);
+  assert.equal(verified('dmarc=pass', 'mail.test'), false);
+  assert.equal(verified('evil.test; dmarc=pass; x=mail.test', 'mail.test'), false);
+  assert.equal(parseAuthSignals([{ name: 'Authentication-Results', value: 'a; dmarc=fail' }], null).dmarc, 'fail');
+});

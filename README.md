@@ -36,7 +36,7 @@ Status: early development, not released yet.
   - **Anti-spoofing exception**: if a sender matches the allowlist **but SPF/DKIM/DMARC fails**, protection is revoked and the message is escalated as `spoofing_critical`.
 - **Deterministic Spam, Phishing & Spoofing Analyzer (`analyze_message_security`)**:
   - Zero LLM cost, zero prompt-injection exposure, never fetches external URLs or executes attachments.
-  - Evaluates SPF/DKIM/DMARC (`Authentication-Results` / `ARC-Authentication-Results`), Microsoft headers (`SCL`, `PCL`, `BCL`, `CAT`), `From` vs `Reply-To`/`Return-Path` mismatches, brand display-name impersonation, Punycode (`xn--`), HTML anchor-text vs `href` mismatches, bare IP links, URL shorteners, embedded password forms, and risky/double-extension attachments.
+  - Evaluates SPF/DKIM/DMARC (the receiving server's `Authentication-Results`; IMAP accounts need `trustedAuthservId` for it to count as proof), Microsoft headers (`SCL`, `PCL`, `BCL`, `CAT`), `From` vs `Reply-To`/`Return-Path` mismatches, brand display-name impersonation, Punycode (`xn--`), HTML anchor-text vs `href` mismatches, bare IP links, URL shorteners, embedded password forms, and risky/double-extension attachments.
 
 ---
 
@@ -55,6 +55,11 @@ cp .env.example .env
 cp config/accounts.example.json config/accounts.json
 # -> replace the example accounts with your own
 # (config/clients.json is optional and not needed when creating keys via Web/CLI)
+mkdir -p certs data
+chmod 700 certs data
+chmod 600 .env config/accounts.json
+# The container must run as the owner of these folders
+sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
 
 # 3. Generate AES-256-GCM master key for encrypted OAuth tokens
 ./scripts/generate-master-key.sh

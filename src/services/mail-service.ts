@@ -44,6 +44,11 @@ export interface SendResult {
   auditId: number;
 }
 
+/** Which server's authentication results to trust. Any IMAP server may pass on forged ones. */
+function authservIdOf(config: AccountConfig): string | null | undefined {
+  return config.provider === 'imap_password' ? (config.trustedAuthservId ?? null) : undefined;
+}
+
 export class MailService {
   private readonly accountsByAlias = new Map<string, AccountConfig>();
   private readonly providers: Map<string, MailProvider>;
@@ -157,7 +162,7 @@ export class MailService {
       replyToAddresses: detail.replyTo,
       subject: detail.subject,
     });
-    return analyzeMessageSecurity(config.alias, detail, policyMatch);
+    return analyzeMessageSecurity(config.alias, detail, policyMatch, authservIdOf(config));
   }
 
   async batchAnalyzeMessages(
@@ -209,7 +214,7 @@ export class MailService {
 
     // Crucial spoofing exception: protect only senders whose From domain was positively
     // authenticated. A missing or inconclusive verdict is not proof of identity.
-    const auth = parseAuthSignals(detail.internetMessageHeaders ?? []);
+    const auth = parseAuthSignals(detail.internetMessageHeaders ?? [], authservIdOf(config));
     const authFailed = auth.dmarc === 'fail' || auth.spf === 'fail' || auth.dkim === 'fail';
     if (authFailed || !auth.fromDomainVerified) return;
 

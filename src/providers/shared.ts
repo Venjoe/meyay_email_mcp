@@ -90,3 +90,11 @@ export class CursorCodec<T extends object> {
     );
   }
 }
+
+export function sendResultUnknown(): AppError {
+  return new AppError(
+    'SEND_RESULT_UNKNOWN',
+    'The mail server did not confirm the sending, so the message may or may not have been sent. Check the sent folder and ask the user before sending anything again.',
+    502
+  );
+}

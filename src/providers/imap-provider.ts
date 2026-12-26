@@ -32,8 +32,8 @@ import {
   type ComposedMessage,
   type LoadedMessage,
 } from './compose.js';
-import { sendResultUnknown, type ImapClient, type MailSession } from './imap-session.js';
-import { normalizeGraphFolderId, type DestinationClass, type MailProvider } from './mail-provider.js';
+import type { ImapClient, MailSession } from './imap-session.js';
+import { classifyFolderAlias, normalizeGraphFolderId, type DestinationClass, type MailProvider } from './mail-provider.js';
 import {
   buildMime,
   contentIdOf,
@@ -48,7 +48,7 @@ import {
   type MailPart,
   type OutgoingFile,
 } from './mime.js';
-import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, stripHtmlToText } from './shared.js';
+import { CursorCodec, UNTRUSTED_CONTENT_NOTICE, filterByRecipient, normalizeTimestamp, sendResultUnknown, stripHtmlToText } from './shared.js';
 
 const DAY_MS = 86_400_000;
 /** Newsletters often start with several KB of styles. */
@@ -76,6 +76,19 @@ const SPECIAL_FOLDERS: Array<{ use: string; alias: WellKnownFolderAlias; graphNa
   { use: '\\Sent', alias: 'sent', graphName: 'sentitems' },
   { use: '\\Archive', alias: 'archive', graphName: 'archive' },
 ];
+
+/** Names of trash and junk folders in other mail programs, besides the aliases of this server. */
+const TRASH_NAMES = new Set(['deleted messages', 'bin']);
+const JUNK_NAMES = new Set(['bulk', 'bulk mail', 'junk mail', 'junk e-mail']);
+
+/** Not every server marks its trash and junk folders, or it marks only one of several. */
+function classifyFolder({ specialUse, name }: ListResponse): DestinationClass {
+  const byName = classifyFolderAlias(name);
+  const lowered = name.trim().toLowerCase();
+  if (specialUse === '\\Trash' || byName === 'trash' || TRASH_NAMES.has(lowered)) return 'trash';
+  if (specialUse === '\\Junk' || byName === 'junk' || JUNK_NAMES.has(lowered)) return 'junk';
+  return 'other';
+}
 
 /** IMAP numbers messages per folder, so finding one takes all three. They change when it moves. */
 interface MessageRef {
@@ -242,8 +255,8 @@ export class ImapProvider implements MailProvider {
     // A folder inside Trash or Junk counts as Trash or Junk
     let current: ListResponse | undefined = this.findFolder(folders, folder);
     while (current) {
-      if (current.specialUse === '\\Trash') return 'trash';
-      if (current.specialUse === '\\Junk') return 'junk';
+      const kind = classifyFolder(current);
+      if (kind !== 'other') return kind;
       const parent: string = current.parentPath;
       current = parent ? folders.find((f) => f.path === parent) : undefined;
     }

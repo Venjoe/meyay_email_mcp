@@ -18,6 +18,13 @@ Add the `yahoo` entry from `config/accounts.example.json` to `config/accounts.js
 | `imapHost`, `imapPort` | IMAP server; TLS from the start (default port 993) |
 | `smtpHost`, `smtpPort` | SMTP server; 465 (default) uses TLS from the start, any other port requires STARTTLS |
 | `credentialKey` | Name of the entry in the encrypted credential store |
+| `trustedAuthservId` | Optional. Name of the receiving mail server, needed for allowlist protection; see below |
+
+### Trusting the server's sender checks
+
+The allowlist only protects senders whose domain the receiving server has verified. It reports this in an `Authentication-Results` header, but a sender can put a forged one into the message. Without `trustedAuthservId` the server therefore trusts none of them: allowlisted mail is reported as `matched_allowlist_unverified` and can be moved to junk or trash.
+
+To turn the protection on, open the source of a few received messages from different senders. The **topmost** `Authentication-Results` header starts with the name of the server that added it, e.g. `Authentication-Results: mx1.mail.example.com; dkim=pass ...`. Set `trustedAuthservId` to that name, or to a parent domain such as `mail.example.com` if the first part varies. Only do this if your provider adds the header to every message and removes incoming ones that carry its own name.
 
 ## 3. Store the app password
 
@@ -56,7 +63,7 @@ API keys with an explicit account list also need the new alias. See `docs/ADMIN_
 - **`INVALID_MESSAGE_ID`**: the ID belongs to another account, or comes from a server version before IDs named their mailbox. List the messages again.
 - **`MISSING_PASSWORD`**: no app password is stored for this address. Repeat step 3.
 - **`MAIL_AUTH_FAILED`**: the server refused the password, for example because it was revoked. Create a new one and repeat step 3. After a refusal the server waits a minute before trying the same password again.
-- **`SEND_RESULT_UNKNOWN`**: the connection broke after the message was handed over, so it may have been sent. The server never repeats it and refuses this draft until a restart. Check the sent folder and ask the recipient if needed; to send it anyway, edit the draft and approve the new version.
+- **`SEND_RESULT_UNKNOWN`**: the mail server did not confirm the sending, so the message may be out. The server never repeats it and refuses this draft until a restart. Check the sent folder and ask the recipient if needed; to send it anyway, edit the draft and approve the new version.
 - **`ALREADY_SENT`**: the draft was sent before, but could not be moved out of the drafts folder.
 - **`DRAFT_REPLACED`**: this is an old version of an edited draft that could not be moved to the trash. Send the new version and delete this one.
 - **`SMTP_ERROR`**: the message was refused and not sent. The status code is in the message.

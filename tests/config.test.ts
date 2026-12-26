@@ -31,6 +31,20 @@ test('only one enabled account per mailbox is accepted', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('IMAP accounts accept a trusted receiving server', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-cfg-'));
+  const file = path.join(dir, 'accounts.json');
+  const load = (trustedAuthservId?: string) => {
+    const account = { alias: 'a', email: 'me@x.test', displayName: 'a', provider: 'imap_password', imapHost: 'i', smtpHost: 's', credentialKey: 'a', trustedAuthservId };
+    fs.writeFileSync(file, JSON.stringify({ accounts: [account] }));
+    return loadConfig({ ACCOUNTS_CONFIG_PATH: file, CLIENTS_CONFIG_PATH: 'config/clients.example.json' }).accounts[0]!;
+  };
+  assert.equal((load('mail.test') as { trustedAuthservId?: string }).trustedAuthservId, 'mail.test');
+  assert.equal((load() as { trustedAuthservId?: string }).trustedAuthservId, undefined);
+  for (const bad of ['', 'test', '*.mail.test', 'mail.test; x']) assert.throws(() => load(bad), bad);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('a malformed (non-placeholder) token hash is still rejected', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-cfg-'));
   const file = path.join(dir, 'clients.json');

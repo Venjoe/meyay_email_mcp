@@ -56,9 +56,10 @@ const FOLDERS: Array<[path: string, specialUse?: string]> = [
   ['Work/Bills'],
 ];
 
-function fakeMailbox(t: TestContext, options: { scanBudgetMs?: number } = {}) {
+function fakeMailbox(t: TestContext, { extraFolders = [], ...options }: { scanBudgetMs?: number; extraFolders?: typeof FOLDERS } = {}) {
+  const allFolders = [...FOLDERS, ...extraFolders];
   t.mock.method(console, 'error', () => {});
-  const folders = new Map(FOLDERS.map(([path]) => [path, [] as Stored[]]));
+  const folders = new Map(allFolders.map(([path]) => [path, [] as Stored[]]));
   const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
   const searches: SearchObject[] = [];
   const outgoing: Array<{ envelope: SmtpEnvelope; message: string }> = [];
@@ -82,7 +83,7 @@ function fakeMailbox(t: TestContext, options: { scanBudgetMs?: number } = {}) {
     mailbox: false,
     noop: async () => {},
     list: async () =>
-      FOLDERS.map(([path, specialUse]) => ({
+      allFolders.map(([path, specialUse]) => ({
         path,
         name: path.split('/').at(-1),
         parentPath: path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '',
@@ -257,6 +258,17 @@ test('folders: aliases, nesting and destination classes', async (t) => {
   const expected = { trash: 'trash', Trash: 'trash', 'Trash/Old': 'trash', spam: 'junk', Bulk: 'junk', bulk: 'junk', inbox: 'other', 'work/bills': 'other' };
   for (const [folder, result] of Object.entries(expected)) assert.equal(await provider.classifyDestination(folder), result, folder);
   await assert.rejects(() => provider.classifyDestination('nope'), hasCode('FOLDER_NOT_FOUND'));
+});
+
+test('trash and junk folders are recognized by name when the server does not mark them', async (t) => {
+  const { provider } = fakeMailbox(t, {
+    extraFolders: [['Deleted Items'], ['Deleted Items/2025'], ['Deleted Messages'], ['Old'], ['Old/SPAM'], ['Junk Email'], ['Spam reports']],
+  });
+  const expected = {
+    'Deleted Items': 'trash', 'Deleted Items/2025': 'trash', 'Deleted Messages': 'trash',
+    'Old/SPAM': 'junk', 'Junk Email': 'junk', Old: 'other', 'Spam reports': 'other',
+  };
+  for (const [folder, result] of Object.entries(expected)) assert.equal(await provider.classifyDestination(folder), result, folder);
 });
 
 test('moves return the new ID and can be undone; flags change, categories are refused', async (t) => {

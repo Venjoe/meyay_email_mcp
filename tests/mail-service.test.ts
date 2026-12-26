@@ -137,7 +137,7 @@ function createFakeProvider(messages: Map<string, MessageDetail>): MailProvider 
   };
 }
 
-function setup(authResults = 'spf=pass dkim=pass dmarc=pass') {
+function setup(authResults = 'spf=pass dkim=pass dmarc=pass', accountOverride: object = {}) {
   const db = openDatabase(':memory:');
   const policyStore = new PolicyStore(db);
   const auditStore = new AuditStore(db);
@@ -212,7 +212,8 @@ function setup(authResults = 'spf=pass dkim=pass dmarc=pass') {
       autoCcSelf: true,
       dailySendLimit: 5,
       enabled: true,
-    },
+      ...accountOverride,
+    } as AccountConfig,
   ];
 
   const service = new MailService({
@@ -460,4 +461,18 @@ test('restricted principals only see and manage policy for their own accounts', 
   assert.throws(() => service.removePolicyRule(limited, globalRule.id), rejectsWith('FORBIDDEN_ACCOUNT'));
   assert.equal(service.removePolicyRule(admin, globalRule.id).ok, true);
   db.close();
+});
+
+test('IMAP allowlist protection needs the configured receiving server', async () => {
+  const user = principal(['mail:analyze', 'mail:move', 'mail:trash']);
+  const run = async (override: object) => {
+    const { db, policyStore, service } = setup('mx.mail.test; dmarc=pass', { provider: 'imap_password', ...override });
+    allowTrusted(policyStore);
+    const { category } = await service.analyzeMessage(user, 'work', 'm-safe');
+    const blocked = await service.moveMessage(user, 'work', 'm-safe', 'junk').then(() => false, rejectsWith('ALLOWLIST_PROTECTED'));
+    db.close();
+    return [category, blocked];
+  };
+  assert.deepEqual(await run({}), ['normal', false]);
+  assert.deepEqual(await run({ trustedAuthservId: 'mail.test' }), ['trusted', true]);
 });
