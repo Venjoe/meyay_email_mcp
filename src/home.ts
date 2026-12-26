@@ -9,7 +9,7 @@ import { readEnvText } from './env.js';
 const FOLDER = 'email-mcp-server';
 const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'CLIENTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
 /** Settings that tell a .env file of this server from one of another project. */
-const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH|HOTMAIL_CLIENT_ID)\s*=/im;
+const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|CLIENTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH|HOTMAIL_CLIENT_ID)\s*=/im;
 
 /** Some projects have a folder named .env. A named pipe, as password managers provide it, does count. */
 export function isFile(file: string): boolean {
@@ -82,6 +82,10 @@ export function initHome(): { home: string; created: string[] } {
         'or remove data/credentials.enc to sign in to all mailboxes again.'
     );
   }
+  // Even an empty value wins over .env
+  if (!hasEnv && process.env.CREDENTIALS_MASTER_KEY !== undefined) {
+    throw new Error('CREDENTIALS_MASTER_KEY is set in the environment and would win over the new key in .env. Unset it first.');
+  }
   for (const dir of ['config', 'data', 'certs']) fs.mkdirSync(path.join(home, dir), { recursive: true, mode: 0o700 });
   // A pipe gives its content only once, to the server
   const readable = hasEnv && fs.statSync(envFile).isFile();
@@ -104,8 +108,8 @@ export function initHome(): { home: string; created: string[] } {
   return { home, created: created.map(([name]) => name) };
 }
 
-/** Everyone, all users of the computer, everybody who signed in, and guests, as Windows abbreviates them. */
-const OTHERS_ALLOWED = /\(A;[^;)]*;([^;)]*);[^;)]*;[^;)]*;(?:WD|BU|AU|BG|IU)\)/g;
+/** Everyone, all users of the computer or domain, everybody who signed in, and guests, as Windows abbreviates them. */
+const OTHERS_ALLOWED = /\(A;[^;)]*;([^;)]*);[^;)]*;[^;)]*;(?:WD|BU|DU|AU|BG|DG|IU)\)/g;
 
 /** Rights are a number or a list of two-letter codes: file or generic, all or read, and CC for reading data. */
 function includesRead(rights: string): boolean {

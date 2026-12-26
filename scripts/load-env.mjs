@@ -5,7 +5,7 @@ import path from 'node:path';
 import { parseEnv } from 'node:util';
 
 const PATH_SETTINGS = ['ENV_FILE_PATH', 'ACCOUNTS_CONFIG_PATH', 'CLIENTS_CONFIG_PATH', 'SQLITE_DB_PATH', 'CREDENTIALS_FILE_PATH'];
-const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH|HOTMAIL_CLIENT_ID)\s*=/im;
+const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PATH|CLIENTS_CONFIG_PATH|SQLITE_DB_PATH|CREDENTIALS_FILE_PATH|HOTMAIL_CLIENT_ID)\s*=/im;
 
 const dependsOnFolder = (value) =>
   !path.isAbsolute(value) || (process.platform === 'win32' && path.parse(value).root.length === 1);

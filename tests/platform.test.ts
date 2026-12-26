@@ -162,6 +162,12 @@ test('without a deployment in the working directory, everything uses the folder 
   assert.match(redirected.output, /ENV_FILE_PATH/);
   assert.equal(fs.existsSync(path.join(user, 'other')), false);
 
+  for (const key of ['x', '']) {
+    const keyed = run(cli, ['init'], { EMAIL_MCP_HOME: path.join(user, 'other'), CREDENTIALS_MASTER_KEY: key });
+    assert.equal(keyed.status, 1);
+    assert.match(keyed.output, /CREDENTIALS_MASTER_KEY/);
+  }
+  assert.equal(fs.existsSync(path.join(user, 'other')), false);
   const virtualEnv = path.join(user, 'project');
   fs.mkdirSync(path.join(virtualEnv, '.env'), { recursive: true });
   assert.match(run(cli, ['init'], { EMAIL_MCP_HOME: virtualEnv }).output, /is a folder/);
