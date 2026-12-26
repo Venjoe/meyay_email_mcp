@@ -20,7 +20,7 @@ import {
   type OutgoingFile,
   type OutgoingMessage,
 } from './mime.js';
-import { stripHtmlToText, withAutoCc } from './shared.js';
+import { replaceBlocks, stripHtmlToText, withAutoCc } from './shared.js';
 
 /** A stored message with its resolved body, as every MIME-based provider can supply it. */
 export interface LoadedMessage {
@@ -235,10 +235,12 @@ export function composeForward(
   ].join('\n');
   const comment = input.comment ?? '';
   // Only the inside of <body> can be nested; styles in <head> are kept in front of it
-  const inner = original.html
-    ?.replace(/<!doctype[^>]*>/gi, '')
-    .replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '')
-    .replace(/<title\b[\s\S]*?<\/title>/gi, '');
+  let inner = original.html;
+  if (inner !== undefined) {
+    inner = replaceBlocks(inner, /<!doctype/gi, />/g, '');
+    inner = replaceBlocks(inner, /<\/?(?:html|head|body)\b/gi, />/g, '');
+    inner = replaceBlocks(inner, /<title\b/gi, /<\/title>/gi, '');
+  }
   const cc = withAutoCc(self, uniqueAddresses(input.cc ?? []), autoCcSelf);
   return {
     autoCcApplied: cc.applied,

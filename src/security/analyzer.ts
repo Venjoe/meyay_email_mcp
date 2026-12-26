@@ -1,5 +1,5 @@
 import { extractDomain, type PolicyMatchResult } from '../db/policy-store.js';
-import { UNTRUSTED_CONTENT_NOTICE } from '../providers/shared.js';
+import { replaceBlocks, UNTRUSTED_CONTENT_NOTICE } from '../providers/shared.js';
 import type {
   AuthSignals,
   MessageDetail,
@@ -150,6 +150,50 @@ function mentionsBrand(displayName: string, keyword: string): boolean {
   return pattern.test(displayName) || pattern.test(displayName.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2'));
 }
 
+/**
+ * Finds the links as /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi would, but in
+ * linear time: on a crafted message that pattern searches the rest again from every "<a".
+ */
+function* findAnchors(html: string): Generator<{ href: string; content: string }> {
+  const open = /<a\b/gi;
+  const value = /([^"']+)["']/y;
+  const close = /<\/a>/gi;
+  let lastClose = -1;
+  for (const match of html.matchAll(close)) lastClose = match.index;
+  let start: RegExpExecArray | null;
+  while ((start = open.exec(html)) !== null) {
+    const tagEnd = html.indexOf('>', start.index);
+    if (tagEnd < 0 || start.index > lastClose) return;
+    // Without a match, the tags that start before tagEnd have none either
+    open.lastIndex = tagEnd;
+    const hrefs = [...html.slice(start.index + 2, tagEnd).matchAll(/href\s*=\s*["']/gi)];
+    for (const href of hrefs.reverse()) {
+      value.lastIndex = start.index + 2 + href.index + href[0].length;
+      const found = value.exec(html);
+      const contentStart = found ? html.indexOf('>', value.lastIndex) + 1 : 0;
+      if (!found || contentStart === 0 || contentStart > lastClose) continue;
+      close.lastIndex = contentStart;
+      const end = close.exec(html)!;
+      yield { href: found[1]!, content: html.slice(contentStart, end.index) };
+      open.lastIndex = close.lastIndex;
+      break;
+    }
+  }
+}
+
+/** As /<input[^>]+type\s*=\s*["']password["']/i would, but looks at each tag only once. */
+function hasPasswordInput(html: string): boolean {
+  const open = /<input/gi;
+  let start: RegExpExecArray | null;
+  while ((start = open.exec(html)) !== null) {
+    const tagEnd = html.indexOf('>', start.index);
+    const end = tagEnd < 0 ? html.length : tagEnd;
+    if (/type\s*=\s*["']password["']/i.test(html.slice(start.index + 7, end))) return true;
+    open.lastIndex = end;
+  }
+  return false;
+}
+
 function extractAnchorMismatches(html: string): {
   mismatchedAnchors: number;
   ipLinks: number;
@@ -162,11 +206,9 @@ function extractAnchorMismatches(html: string): {
   let shortenerLinks = 0;
   let punycodeLinks = 0;
 
-  const anchorRegex = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = anchorRegex.exec(html)) !== null) {
-    const href = (match[1] ?? '').trim();
-    const text = (match[2] ?? '').replace(/<[^>]+>/g, '').trim();
+  for (const anchor of findAnchors(html)) {
+    const href = anchor.href.trim();
+    const text = replaceBlocks(anchor.content, /<(?=[^>])/g, />/g, '').trim();
 
     let hrefHost = '';
     try {
@@ -201,7 +243,7 @@ function extractAnchorMismatches(html: string): {
     }
   }
 
-  const hasPasswordForm = /<input[^>]+type\s*=\s*["']password["']/i.test(html);
+  const hasPasswordForm = hasPasswordInput(html);
   return { mismatchedAnchors, ipLinks, shortenerLinks, punycodeLinks, hasPasswordForm };
 }
 

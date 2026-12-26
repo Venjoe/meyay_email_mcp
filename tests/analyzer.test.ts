@@ -3,6 +3,9 @@ import test from 'node:test';
 import { openDatabase } from '../src/db/database.js';
 import { PolicyStore } from '../src/db/policy-store.js';
 import { analyzeMessageSecurity, parseAuthSignals } from '../src/security/analyzer.js';
+import { composeForward } from '../src/providers/compose.js';
+import { decodeTransfer, parseAddressList } from '../src/providers/mime.js';
+import { stripHtmlToText } from '../src/providers/shared.js';
 import type { MessageDetail } from '../src/types.js';
 
 function makeMessage(overrides: Partial<MessageDetail> = {}): MessageDetail {
@@ -212,4 +215,40 @@ test('without a known receiving server, authentication results grant no trust', 
   assert.equal(verified('dmarc=pass', 'mail.test'), false);
   assert.equal(verified('evil.test; dmarc=pass; x=mail.test', 'mail.test'), false);
   assert.equal(parseAuthSignals([{ name: 'Authentication-Results', value: 'a; dmarc=fail' }], null).dmarc, 'fail');
+});
+
+test('crafted mail does not take long to parse or analyze', () => {
+  const db = openDatabase(':memory:');
+  const match = new PolicyStore(db).evaluate({ account: 'work', fromAddress: 'a@x.test' });
+  const analyze = (body: string) => analyzeMessageSecurity('work', makeMessage({ bodyFormat: 'html', body }), match);
+  const forward = (html: string) =>
+    composeForward(
+      { payload: { headers: [] }, html, files: [] },
+      [],
+      { messageId: 'm1', to: ['a@x.test'] },
+      'me@x.test',
+      false
+    );
+  const cases: Array<[string, (text: string) => unknown]> = [
+    ['[', parseAddressList],
+    [' ', (text) => decodeTransfer(Buffer.from(`${text}x`), 'quoted-printable')],
+    [' ', (text) => stripHtmlToText(`${text}x`)],
+    ['<', stripHtmlToText],
+    ['<style>', stripHtmlToText],
+    ['<script>', stripHtmlToText],
+    ['<a ', analyze],
+    ['<a href="x">', analyze],
+    ['<input ', analyze],
+    ['<!doctype', forward],
+    ['<title ', forward],
+  ];
+  for (const [part, run] of cases) {
+    const text = part.repeat(200_000 / part.length);
+    const start = performance.now();
+    run(text);
+    // Linear parsing takes a few milliseconds, quadratic parsing takes many seconds
+    const ms = performance.now() - start;
+    assert.ok(ms < 1500, `${part} took ${Math.round(ms)} ms`);
+  }
+  db.close();
 });

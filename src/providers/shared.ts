@@ -24,21 +24,43 @@ export function filterByRecipient(messages: MessageSummary[], to: string | undef
   return messages.filter((m) => m.to.some((r) => r.address.toLowerCase().includes(target)));
 }
 
+/**
+ * Replaces everything from `open` to the next `close`. Unlike a single pattern, this does not
+ * search the rest of the text again for every `open` without a `close`.
+ */
+export function replaceBlocks(text: string, open: RegExp, close: RegExp, replacement: string): string {
+  let result = '';
+  let position = 0;
+  for (;;) {
+    open.lastIndex = position;
+    const start = open.exec(text);
+    if (!start) break;
+    close.lastIndex = open.lastIndex;
+    if (!close.exec(text)) break;
+    result += text.slice(position, start.index) + replacement;
+    position = close.lastIndex;
+  }
+  return result + text.slice(position);
+}
+
 export function stripHtmlToText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+  const visible = replaceBlocks(
+    replaceBlocks(html, /<style/gi, /<\/style>/gi, ' '),
+    /<script/gi,
+    /<\/script>/gi,
+    ' '
+  )
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
-    .replace(/<\/div>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<\/div>/gi, '\n');
+  return replaceBlocks(visible, /<(?=[^>])/g, />/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
-    .replace(/[ \t]+\n/g, '\n')
+    .replace(/(?<![ \t])[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();

@@ -66,7 +66,8 @@ function decodeCharset(bytes: Buffer, charset: string): string {
 
 function decodeQuotedPrintable(text: string): Buffer {
   const bytes = text
-    .replace(/[ \t]*=\r?\n/g, '')
+    // The lookbehind keeps long runs of spaces from being tried again from every space
+    .replace(/(?<![ \t])[ \t]*=\r?\n/g, '')
     .replace(/=([0-9a-f]{2})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   return Buffer.from(bytes, 'latin1');
 }
@@ -113,6 +114,8 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
   const result: MailAddress[] = [];
   let name = '';
   let ats = 0;
+  // Whether `name` ends with an @, not counting spaces
+  let afterAt = false;
   let quoted = false;
   let unsupported = false;
   let angle: string | null = null;
@@ -122,6 +125,10 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
   let inLiteral = false;
   let depth = 0;
 
+  const add = (c: string) => {
+    name += c;
+    if (/\S/.test(c)) afterAt = c === '@';
+  };
   const flush = () => {
     const address = (angle ?? name).trim();
     const found = /^[^\s@<>]+@[^\s@<>]+$/.test(address);
@@ -131,6 +138,7 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
       result.push(display ? { address, name: display } : { address });
     }
     name = '';
+    afterAt = false;
     ats = 0;
     quoted = false;
     angle = null;
@@ -141,7 +149,7 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
     if (c === '@' && !inQuote && !inAngleQuote && depth === 0) ats += 1;
     if (c === '\\' && (inQuote || depth > 0)) {
       i += 1;
-      if (inQuote && i < header.length) name += header[i];
+      if (inQuote && i < header.length) add(header[i]!);
     } else if (depth > 0) {
       if (c === '(') depth += 1;
       else if (c === ')') depth -= 1;
@@ -157,11 +165,11 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
     } else if (c === '"') {
       inQuote = !inQuote;
       quoted = true;
-    } else if (inQuote) name += c;
+    } else if (inQuote) add(c);
     // An IP address as the domain, as in a@[IPv6:2001:db8::1]
-    else if (inLiteral || (c === '[' && name.trimEnd().endsWith('@'))) {
+    else if (inLiteral || (c === '[' && afterAt)) {
       inLiteral = c !== ']';
-      name += c;
+      add(c);
     } else if (c === '(') depth = 1;
     else if (c === '<') {
       inAngle = true;
@@ -171,8 +179,9 @@ export function parseAddressList(header: string, onUnsupported?: () => void): Ma
     // A colon ends a group name, as in "undisclosed-recipients:;"
     else if (c === ':') {
       name = '';
+      afterAt = false;
       quoted = false;
-    } else name += c;
+    } else add(c);
   }
   flush();
   // An unfinished quote or comment may hide the rest
