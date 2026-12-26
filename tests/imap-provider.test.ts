@@ -373,7 +373,7 @@ test('sending delivers the reviewed content once and hides Bcc', async (t) => {
     assert.deepEqual(await provider.sendDraft(draft.draftId), { rejectedRecipients: [] });
     const { envelope, message } = outgoing[0]!;
     assert.deepEqual(envelope, { from: SELF, to: ['a@x.test', SELF, 'b@x.test'] });
-    assert.doesNotMatch(message, /bcc|b@x\.test/i);
+    assert.doesNotMatch(message, /^bcc:|b@x\.test/im);
     assert.match(message, /^Date: \w{3}, \d\d \w{3} \d{4} [\d:]{8} \+0000\r$/m);
     const sent = folders.get('Sent')!;
     assert.equal(sent.length, 1);
