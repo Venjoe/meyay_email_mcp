@@ -105,7 +105,7 @@ export function decodeHeaderWords(value: string): string {
 /**
  * Parses an address header. Separators inside quotes, comments and angle brackets do not count, so
  * a display name that looks like an address is never mistaken for the real one.
- * Addresses in forms that are not supported, such as "a b"@example.com, go to `onUnsupported`.
+ * What may be an address but is not returned, such as "a b"@example.com, goes to `onUnsupported`.
  */
 export function parseAddressList(header: string, onUnsupported?: (address: string) => void): MailAddress[] {
   const result: MailAddress[] = [];
@@ -114,6 +114,7 @@ export function parseAddressList(header: string, onUnsupported?: (address: strin
   let inAngle = false;
   let inAngleQuote = false;
   let inQuote = false;
+  let inLiteral = false;
   let depth = 0;
 
   const flush = () => {
@@ -144,16 +145,25 @@ export function parseAddressList(header: string, onUnsupported?: (address: strin
       } else if (c === '"') inAngleQuote = !inAngleQuote;
     } else if (c === '"') inQuote = !inQuote;
     else if (inQuote) name += c;
-    else if (c === '(') depth = 1;
+    // An IP address as the domain, as in a@[IPv6:2001:db8::1]
+    else if (inLiteral || (c === '[' && name.trimEnd().endsWith('@'))) {
+      inLiteral = c !== ']';
+      name += c;
+    } else if (c === '(') depth = 1;
     else if (c === '<') {
+      if (angle !== null) onUnsupported?.(angle);
       inAngle = true;
       inAngleQuote = false;
       angle = '';
     } else if (c === ',' || c === ';') flush();
     // A colon ends a group name, as in "undisclosed-recipients:;"
-    else if (c === ':') name = '';
-    else name += c;
+    else if (c === ':') {
+      if (name.includes('@')) onUnsupported?.(name);
+      name = '';
+    } else name += c;
   }
+  // An unfinished comment may hide the rest
+  if (depth > 0) onUnsupported?.(header);
   flush();
   return result;
 }
@@ -269,11 +279,16 @@ function encodeHeaderText(value: string): string {
   return words.map((w) => `=?UTF-8?B?${Buffer.from(w).toString('base64')}?=`).join('\r\n ');
 }
 
+/** The forms that can be written into a message. */
+export function isSupportedAddress(address: string): boolean {
+  return /^[^\s@<>()[\]\\,;:"\x00-\x20\x7f-\uffff]+@[a-z0-9.-]+$/i.test(address);
+}
+
 function formatAddresses(addresses: string[]): string {
   return addresses
     .map((raw) => {
       const address = raw.trim();
-      if (!/^[^\s@<>()[\]\\,;:"\x00-\x20\x7f-\uffff]+@[a-z0-9.-]+$/i.test(address)) {
+      if (!isSupportedAddress(address)) {
         throw new AppError('INVALID_RECIPIENT', `'${singleLine(address)}' is not a supported email address.`, 400);
       }
       return address;

@@ -59,7 +59,7 @@ export class MailService {
   private readonly maxBatchSize: number;
   private readonly maxAttachmentBytes: number;
   private readonly defaultDailySendLimit: number;
-  /** Serializes draft edits, deletes, and sends per account (see sendDraft). */
+  /** Serializes moves and draft edits, deletes, and sends per account (see sendDraft). */
   private readonly draftLock = new KeyedLock();
   /**
    * Fingerprints of mail that may already be out. Going by content and not by draft ID, the block
@@ -194,12 +194,14 @@ export class MailService {
   }
 
   private async move(config: AccountConfig, provider: MailProvider, messageId: string, folder: string): Promise<MoveResult> {
-    const moved = await provider.moveMessage(messageId, folder);
-    // A draft that may be out stays blocked under its new ID
-    if (this.unreadUnconfirmedDrafts.has(`${config.alias} ${messageId}`)) {
-      this.unreadUnconfirmedDrafts.add(`${config.alias} ${moved.newMessageId}`);
-    }
-    return moved;
+    return this.draftLock.run(config.alias, async () => {
+      const moved = await provider.moveMessage(messageId, folder);
+      // A draft that may be out stays blocked under its new ID
+      if (this.unreadUnconfirmedDrafts.has(`${config.alias} ${messageId}`)) {
+        this.unreadUnconfirmedDrafts.add(`${config.alias} ${moved.newMessageId}`);
+      }
+      return moved;
+    });
   }
 
   /** Single policy gate for every operation that changes a message's folder, including undo. */

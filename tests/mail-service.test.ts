@@ -582,8 +582,59 @@ test('an address that differs only in case can be another mailbox', async () => 
   const { db, provider } = setup();
   const make = (to: string) => provider.createDraft({ to: [to], subject: 'S', body: 'x' }, false);
   const [upper, lower, domain] = [await make('Alice@example.org'), await make('alice@example.org'), await make('alice@Example.org')];
-  assert.equal(upper.contentSha256, lower.contentSha256);
+  assert.notEqual(upper.contentSha256, lower.contentSha256);
+  assert.equal(domain.contentSha256, lower.contentSha256);
   assert.notEqual(computeSendFingerprint(upper), computeSendFingerprint(lower));
   assert.equal(computeSendFingerprint(domain), computeSendFingerprint(lower));
+  db.close();
+});
+
+test('a move waits for a send under way, so that an unconfirmed draft stays blocked', async () => {
+  const { db, provider, service } = setup();
+  const user = principal(['draft:write', 'draft:send', 'mail:move', 'audit:undo']);
+  const { getDraft } = provider;
+  const steps: string[] = [];
+  provider.moveMessage = async (id, destination) => {
+    steps.push('move');
+    return { oldMessageId: id, newMessageId: `${id}+`, fromFolderId: 'drafts', toFolderId: destination, destination };
+  };
+  const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'reviewed' });
+  const earlier = await service.moveMessage(user, 'work', 'm-safe', 'archive');
+  steps.length = 0;
+
+  let started!: () => void;
+  const sending = new Promise<void>((resolve) => (started = resolve));
+  let fail!: () => void;
+  const lost = new Promise<void>((resolve) => (fail = resolve));
+  provider.sendDraft = async (id) => {
+    await provider.updateDraft(id, { body: 'slipped in' }, false);
+    started();
+    await lost;
+    provider.getDraft = async () => {
+      throw new Error('offline');
+    };
+    steps.push('send failed');
+    throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
+  };
+  const send = assert.rejects(
+    () => service.sendDraft(user, 'work', draft.draftId, draft.contentSha256),
+    rejectsWith('SEND_RESULT_UNKNOWN')
+  );
+  await sending;
+  const move = service.moveMessage(user, 'work', draft.draftId, 'archive');
+  const undo = service.undoMove(user, earlier.auditId);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  fail();
+  await send;
+  const moved = await move;
+  await undo;
+  assert.deepEqual(steps, ['send failed', 'move', 'move']);
+
+  const slippedIn = await getDraft(draft.draftId);
+  provider.getDraft = async (draftId) => ({ ...slippedIn, draftId });
+  await assert.rejects(
+    () => service.sendDraft(user, 'work', moved.newMessageId, slippedIn.contentSha256),
+    rejectsWith('SEND_BLOCKED')
+  );
   db.close();
 });

@@ -18,6 +18,7 @@ import {
   type UpdateMessagePatch,
   type WellKnownFolderAlias,
 } from '../types.js';
+import { lowerDomain } from '../security/draft-hash.js';
 import {
   assertAttachmentSize,
   assertFilesFit,
@@ -685,7 +686,7 @@ export class ImapProvider implements MailProvider {
     });
 
     const { message, messageId, ref } = prepared;
-    const recipients = [...new Set([...message.to, ...message.cc, ...message.bcc].map((a) => a.trim().toLowerCase()))];
+    const recipients = [...new Set([...message.to, ...message.cc, ...message.bcc].map(lowerDomain))];
     const mime = buildMime({ ...message, bcc: [] });
     // Only the files of drafts from other mail programs have been checked so far
     assertMessageFits(mime);

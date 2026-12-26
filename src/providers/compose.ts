@@ -13,6 +13,7 @@ import {
   filePartId,
   headerOf,
   isInlineFile,
+  isSupportedAddress,
   parseAddressList,
   textToHtml,
   type MailPart,
@@ -109,8 +110,8 @@ function draftAddresses(payload: MailPart | undefined, name: string): string[] {
     );
   };
   const addresses = parseAddressList(headerOf(payload, name), refuse).map((a) => a.address);
-  // What the parser unquoted, or a literal such as a@[192.0.2.1], could not be written back
-  if (addresses.some((a) => /[()[\]\\,;:"]/.test(a))) refuse();
+  // Such as a@[192.0.2.1], which could not be written back
+  if (!addresses.every(isSupportedAddress)) refuse();
   return addresses;
 }
 

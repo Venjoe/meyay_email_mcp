@@ -18,14 +18,13 @@ export interface CanonicalDraftPayload {
   replyTo?: string[];
 }
 
-function normalizeAddresses(addresses: string[]): string[] {
-  return [...new Set(addresses.map((a) => a.trim().toLowerCase()).filter(Boolean))].sort();
+/** The part before the @ may be case-sensitive; whether it is, only the receiving server knows. */
+export function lowerDomain(address: string): string {
+  return address.trim().replace(/@[^@]*$/, (domain) => domain.toLowerCase());
 }
 
-/** The part before the @ may be case-sensitive; whether it is, only the receiving server knows. */
-function lowerDomains(addresses: string[]): string[] {
-  const lowered = addresses.map((a) => a.trim().replace(/@[^@]*$/, (domain) => domain.toLowerCase()));
-  return [...new Set(lowered.filter(Boolean))].sort();
+function normalizeAddresses(addresses: string[]): string[] {
+  return [...new Set(addresses.map(lowerDomain).filter(Boolean))].sort();
 }
 
 function normalizeNewlines(text: string): string {
@@ -50,8 +49,8 @@ export function computeDraftSha256(payload: CanonicalDraftPayload): string {
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
     // Omitted when absent, which keeps the hashes of existing drafts unchanged
     ...(payload.revision ? { revision: payload.revision } : {}),
-    ...(payload.from ? { from: payload.from.trim().toLowerCase() } : {}),
-    ...(payload.replyTo?.length ? { replyTo: lowerDomains(payload.replyTo) } : {}),
+    ...(payload.from ? { from: lowerDomain(payload.from) } : {}),
+    ...(payload.replyTo?.length ? { replyTo: normalizeAddresses(payload.replyTo) } : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
 }
@@ -60,16 +59,17 @@ export function computeDraftSha256(payload: CanonicalDraftPayload): string {
  * Identifies what a recipient would get, to recognize a mail that may already be out. Unlike the
  * approval hash it leaves out all that moving a draft or saving it unchanged can alter: IDs,
  * revisions, times, and the type and size reported for a file. A file therefore counts by its name
- * alone. Replacing its content does not make another mail, which errs on the safe side.
+ * alone, in the form that saving gives it. Replacing its content, or a slash in its name by "_",
+ * does not make another mail, which errs on the safe side.
  */
 export function computeSendFingerprint(draft: DraftSnapshot): string {
   const canonical = {
     account: draft.account.trim().toLowerCase(),
-    from: lowerDomains([draft.from]),
-    replyTo: lowerDomains(draft.replyTo ?? []),
-    to: lowerDomains(draft.to),
-    cc: lowerDomains(draft.cc),
-    bcc: lowerDomains(draft.bcc),
+    from: lowerDomain(draft.from),
+    replyTo: normalizeAddresses(draft.replyTo ?? []),
+    to: normalizeAddresses(draft.to),
+    cc: normalizeAddresses(draft.cc),
+    bcc: normalizeAddresses(draft.bcc),
     subject: draft.subject.trim(),
     bodyType: draft.bodyType,
     body: normalizeNewlines(draft.body),
