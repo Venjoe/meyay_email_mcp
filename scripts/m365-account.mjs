@@ -92,7 +92,7 @@ try {
     if (!fs.existsSync(keyPath)) throw new Error(`Missing ${keyPath}; run 'cert ${alias}' first.`);
     const thumbprint = readCertificate(keyPath, crtPath).fingerprint.replaceAll(':', '');
     enable(alias, ...ids, thumbprint);
-    console.log(`${alias} enabled, certificate ${thumbprint}`);
+    console.log(`${alias} enabled in ${ACCOUNTS}, certificate ${thumbprint}`);
   }
 } catch (err) {
   console.error(`Error: ${err.message}`);

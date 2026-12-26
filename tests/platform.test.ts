@@ -157,6 +157,7 @@ test('m365-account.mjs creates a certificate and enables the account', { skip: n
 
   const enabled = run('enable', 'work', tenant.replaceAll('-', ''), `{${client}}`);
   assert.equal(enabled.status, 0, enabled.stderr);
+  assert.match(enabled.stdout, /config\/accounts\.json/);
   assert.deepEqual(JSON.parse(fs.readFileSync(accountsPath, 'utf8')).accounts, [
     {
       alias: 'work', provider: 'graph_app_cert', enabled: true, tenantId: tenant, clientId: client.toLowerCase(),

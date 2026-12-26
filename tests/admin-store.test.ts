@@ -149,6 +149,18 @@ test('env sync writes in place when the directory is read-only', { skip: process
   }
 });
 
+test('env sync keeps a symlink and updates its target', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-link-'));
+  const target = path.join(dir, 'real.env');
+  const link = path.join(dir, '.env');
+  fs.writeFileSync(target, 'PORT=3840\n');
+  fs.symlinkSync('real.env', link);
+  assert.equal(syncEnvFile(link, { PORT: '4444' }).updated, true);
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'PORT=4444\n');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('listen host follows the bind IP unless set explicitly', () => {
   const db = openDatabase(':memory:');
   const store = new AdminStore(db);

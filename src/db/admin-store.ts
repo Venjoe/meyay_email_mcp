@@ -228,10 +228,12 @@ function stripHash(record: ApiKeyAuthRecord): ApiKeyRecord {
  * Safely updates KEY=VALUE lines in a .env file without clobbering unrelated settings.
  */
 export function syncEnvFile(envFilePath: string, updates: Record<string, string>): { updated: boolean; detail: string } {
-  const resolved = path.resolve(envFilePath);
-  if (!fs.existsSync(resolved)) {
-    return { updated: false, detail: `Env file not found at ${resolved}; saved to SQLite only.` };
+  const requested = path.resolve(envFilePath);
+  if (!fs.existsSync(requested)) {
+    return { updated: false, detail: `Env file not found at ${requested}; saved to SQLite only.` };
   }
+  // Replacing a symlink would leave its target unchanged
+  const resolved = fs.lstatSync(requested).isSymbolicLink() ? fs.realpathSync(requested) : requested;
 
   let content = readEnvText(resolved);
   for (const [key, value] of Object.entries(updates)) {
