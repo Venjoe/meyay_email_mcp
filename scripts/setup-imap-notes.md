@@ -63,7 +63,7 @@ API keys with an explicit account list also need the new alias. See `docs/ADMIN_
 - **`INVALID_MESSAGE_ID`**: the ID belongs to another account, or comes from a server version before IDs named their mailbox. List the messages again.
 - **`MISSING_PASSWORD`**: no app password is stored for this address. Repeat step 3.
 - **`MAIL_AUTH_FAILED`**: the server refused the password, for example because it was revoked. Create a new one and repeat step 3. After a refusal the server waits a minute before trying the same password again.
-- **`SEND_RESULT_UNKNOWN`**: the mail server did not confirm the sending, so the message may be out. The server never repeats it and refuses the same content (`SEND_BLOCKED`) until a restart. Check the sent folder and ask the recipient if needed; to send it anyway, edit the draft and approve the new version.
+- **`SEND_RESULT_UNKNOWN`**: the mail server did not confirm the sending, so the message may be out. The server never repeats it and refuses the same content (`SEND_BLOCKED`) until a restart. Check the sent folder and ask the recipient if needed; to send it anyway, change the draft's content and approve the new version.
 - **`ALREADY_SENT`**: the draft was sent before, but could not be moved out of the drafts folder.
 - **`DRAFT_REPLACED`**: this is an old version of an edited draft that could not be moved to the trash. Send the new version and delete this one.
 - **`SMTP_ERROR`**: the message was refused and not sent. The status code is in the message.

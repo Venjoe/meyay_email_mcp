@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { DraftAttachmentMeta } from '../types.js';
+import type { DraftAttachmentMeta, DraftSnapshot } from '../types.js';
 
 export interface CanonicalDraftPayload {
   account: string;
@@ -19,6 +19,12 @@ export interface CanonicalDraftPayload {
 
 function normalizeAddresses(addresses: string[]): string[] {
   return [...new Set(addresses.map((a) => a.trim().toLowerCase()).filter(Boolean))].sort();
+}
+
+/** The part before the @ may be case-sensitive; whether it is, only the receiving server knows. */
+function lowerDomains(addresses: string[]): string[] {
+  const lowered = addresses.map((a) => a.trim().replace(/@[^@]*$/, (domain) => domain.toLowerCase()));
+  return [...new Set(lowered.filter(Boolean))].sort();
 }
 
 function normalizeNewlines(text: string): string {
@@ -44,7 +50,32 @@ export function computeDraftSha256(payload: CanonicalDraftPayload): string {
     // Omitted when absent, which keeps the hashes of existing drafts unchanged
     ...(payload.revision ? { revision: payload.revision } : {}),
     ...(payload.from ? { from: payload.from.trim().toLowerCase() } : {}),
-    ...(payload.replyTo?.length ? { replyTo: normalizeAddresses(payload.replyTo) } : {}),
+    ...(payload.replyTo?.length ? { replyTo: lowerDomains(payload.replyTo) } : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+}
+
+/**
+ * Identifies what a recipient would get, to recognize a mail that may already be out. Unlike the
+ * approval hash it leaves out IDs, revisions and times, which change when a draft is moved or saved.
+ */
+export function computeSendFingerprint(draft: DraftSnapshot): string {
+  return computeDraftSha256({
+    account: draft.account,
+    from: draft.from,
+    replyTo: draft.replyTo,
+    to: draft.to,
+    cc: draft.cc,
+    bcc: draft.bcc,
+    subject: draft.subject,
+    bodyType: draft.bodyType,
+    body: draft.body,
+    attachments: draft.attachments.map(({ name, contentType, size, isInline }) => ({
+      id: JSON.stringify([name, contentType, size, isInline]),
+      name,
+      contentType,
+      size,
+      isInline,
+    })),
+  });
 }

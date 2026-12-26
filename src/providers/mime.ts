@@ -105,8 +105,9 @@ export function decodeHeaderWords(value: string): string {
 /**
  * Parses an address header. Separators inside quotes, comments and angle brackets do not count, so
  * a display name that looks like an address is never mistaken for the real one.
+ * Addresses in forms that are not supported, such as "a b"@example.com, go to `onUnsupported`.
  */
-export function parseAddressList(header: string): MailAddress[] {
+export function parseAddressList(header: string, onUnsupported?: (address: string) => void): MailAddress[] {
   const result: MailAddress[] = [];
   let name = '';
   let angle: string | null = null;
@@ -119,7 +120,7 @@ export function parseAddressList(header: string): MailAddress[] {
     if (/^[^\s@<>]+@[^\s@<>]+$/.test(address)) {
       const display = angle === null ? '' : decodeHeaderWords(name).replace(/\s+/g, ' ').trim();
       result.push(display ? { address, name: display } : { address });
-    }
+    } else if (address.includes('@')) onUnsupported?.(address);
     name = '';
     angle = null;
   };

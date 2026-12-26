@@ -3,6 +3,7 @@ import test, { type TestContext } from 'node:test';
 import type { FetchMessageObject, MessageStructureObject, SearchObject } from 'imapflow';
 import { ImapProvider } from '../src/providers/imap-provider.js';
 import type { ImapClient, MailSession, SmtpEnvelope } from '../src/providers/imap-session.js';
+import { computeSendFingerprint } from '../src/security/draft-hash.js';
 import { buildMime } from '../src/providers/mime.js';
 import { AppError } from '../src/types.js';
 
@@ -405,5 +406,7 @@ test('an unknown result is told apart from a refusal', async (t) => {
   assert.equal(folders.get('Draft')!.length, 1);
   // A new version is a deliberate decision and can be sent
   const again = await provider.updateDraft(draft.draftId, {}, true);
+  assert.notEqual(again.contentSha256, draft.contentSha256);
+  assert.equal(computeSendFingerprint(again), computeSendFingerprint(draft));
   assert.deepEqual(await provider.sendDraft(again.draftId), { rejectedRecipients: [SELF] });
 });

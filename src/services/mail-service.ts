@@ -4,6 +4,7 @@ import type { DraftStore } from '../db/draft-store.js';
 import type { PolicyStore } from '../db/policy-store.js';
 import type { DestinationClass, MailProvider } from '../providers/mail-provider.js';
 import { analyzeMessageSecurity, parseAuthSignals } from '../security/analyzer.js';
+import { computeSendFingerprint } from '../security/draft-hash.js';
 import {
   AppError,
   type AccountConfig,
@@ -61,10 +62,12 @@ export class MailService {
   /** Serializes draft edits, deletes, and sends per account (see sendDraft). */
   private readonly draftLock = new KeyedLock();
   /**
-   * Hashes of drafts that may already be out. Going by content and not by draft ID, the block
+   * Fingerprints of mail that may already be out. Going by content and not by draft ID, the block
    * survives a move and ends with any real edit, wherever it was made.
    */
   private readonly unconfirmedSends = new Set<string>();
+  /** Drafts whose content could not be read again after an unconfirmed send: "alias draftId". */
+  private readonly unreadUnconfirmedDrafts = new Set<string>();
 
   constructor(options: MailServiceOptions) {
     for (const acc of options.accounts) {
@@ -560,26 +563,6 @@ export class MailService {
     draftId: string,
     expectedSha256: string
   ): Promise<SendResult> {
-    const limit = config.dailySendLimit || this.defaultDailySendLimit;
-    const dayStart = new Date();
-    dayStart.setUTCHours(0, 0, 0, 0);
-    const sentToday = this.auditStore.countSentSince(config.alias, dayStart.toISOString());
-    if (sentToday >= limit) {
-      this.auditStore.record({
-        clientId: principal.clientId,
-        account: config.alias,
-        action: 'send_draft',
-        oldMessageId: draftId,
-        status: 'blocked',
-        details: { reason: 'daily_send_limit_reached', sentToday, limit },
-      });
-      throw new AppError(
-        'DAILY_SEND_LIMIT_REACHED',
-        `Account '${config.alias}' reached daily send limit (${sentToday}/${limit}).`,
-        429
-      );
-    }
-
     const latest = await provider.getDraft(draftId);
     if (latest.contentSha256.toLowerCase() !== expectedSha256.trim().toLowerCase()) {
       this.auditStore.record({
@@ -601,7 +584,11 @@ export class MailService {
       );
     }
 
-    if (this.unconfirmedSends.has(latest.contentSha256)) {
+    const fingerprint = computeSendFingerprint(latest);
+    const draftKey = `${config.alias} ${latest.draftId}`;
+    // What was sent may not be what was read before, so the first content seen since then counts
+    if (this.unreadUnconfirmedDrafts.delete(draftKey)) this.unconfirmedSends.add(fingerprint);
+    if (this.unconfirmedSends.has(fingerprint)) {
       this.auditStore.record({
         clientId: principal.clientId,
         account: config.alias,
@@ -612,8 +599,28 @@ export class MailService {
       });
       throw new AppError(
         'SEND_BLOCKED',
-        'An earlier attempt to send this content was not confirmed, so it may already be out. It was not sent again. Check the sent folder and ask the user; to send it anyway, edit the draft and get the new version approved.',
+        'An earlier attempt to send this content was not confirmed, so it may already be out. It was not sent again. Check the sent folder and ask the user; to send it anyway, change its content and get the new version approved.',
         409
+      );
+    }
+
+    const limit = config.dailySendLimit || this.defaultDailySendLimit;
+    const dayStart = new Date();
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const sentToday = this.auditStore.countSentSince(config.alias, dayStart.toISOString());
+    if (sentToday >= limit) {
+      this.auditStore.record({
+        clientId: principal.clientId,
+        account: config.alias,
+        action: 'send_draft',
+        oldMessageId: draftId,
+        status: 'blocked',
+        details: { reason: 'daily_send_limit_reached', sentToday, limit },
+      });
+      throw new AppError(
+        'DAILY_SEND_LIMIT_REACHED',
+        `Account '${config.alias}' reached daily send limit (${sentToday}/${limit}).`,
+        429
       );
     }
 
@@ -634,7 +641,7 @@ export class MailService {
     } catch (err) {
       // The message may be out, which must stay traceable
       if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') {
-        this.unconfirmedSends.add(latest.contentSha256);
+        this.unconfirmedSends.add(fingerprint);
         this.auditStore.record({
           clientId: principal.clientId,
           account: config.alias,
@@ -643,6 +650,10 @@ export class MailService {
           status: 'error',
           details: { reason: 'send_result_unknown', verifiedSha256: latest.contentSha256 },
         });
+        // An edit made elsewhere just before the sending may have gone out instead
+        const current = await provider.getDraft(draftId).catch(() => null);
+        if (current) this.unconfirmedSends.add(computeSendFingerprint(current));
+        else this.unreadUnconfirmedDrafts.add(draftKey);
       }
       throw err;
     }

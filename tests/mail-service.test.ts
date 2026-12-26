@@ -440,11 +440,16 @@ test('uncertain and partly refused sends are reported and audited', async () => 
   await service.updateDraft(user, 'work', draft.draftId, { subject: 'S' });
   await assert.rejects(send, rejectsWith('SEND_BLOCKED'));
   const moved = await provider.createDraft({ to: draft.to, cc: draft.cc, subject: 'S', body: 'x' }, false);
-  assert.equal(moved.contentSha256, draft.contentSha256);
   await assert.rejects(() => service.sendDraft(user, 'work', moved.draftId, moved.contentSha256), rejectsWith('SEND_BLOCKED'));
   for (let i = 0; i < 5; i += 1) await assert.rejects(send, rejectsWith('SEND_BLOCKED'));
   assert.equal(sends, 0);
   assert.deepEqual(statuses(), ['error', ...Array(8).fill('blocked')]);
+
+  // Providers with revisions give the same content a new approval hash
+  const { getDraft } = provider;
+  provider.getDraft = async (id) => ({ ...(await getDraft(id)), contentSha256: 'f'.repeat(64) });
+  await assert.rejects(() => service.sendDraft(user, 'work', draft.draftId, 'f'.repeat(64)), rejectsWith('SEND_BLOCKED'));
+  provider.getDraft = getDraft;
 
   // An edit made anywhere, such as in Outlook, makes it a new decision
   const edited = await provider.updateDraft(draft.draftId, { body: 'y' }, false);
@@ -495,4 +500,50 @@ test('IMAP allowlist protection needs the configured receiving server', async ()
   };
   assert.deepEqual(await run({}), ['normal', false]);
   assert.deepEqual(await run({ trustedAuthservId: 'mail.test' }), ['trusted', true]);
+});
+
+test('an unconfirmed send that used up the daily limit is still reported as such', async () => {
+  const { db, provider, service } = setup(undefined, { dailySendLimit: 1 });
+  const user = principal(['draft:write', 'draft:send']);
+  const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'x' });
+  provider.sendDraft = async () => {
+    throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
+  };
+  const send = (d = draft) => service.sendDraft(user, 'work', d.draftId, d.contentSha256);
+  await assert.rejects(send, rejectsWith('SEND_RESULT_UNKNOWN'));
+  await assert.rejects(send, rejectsWith('SEND_BLOCKED'));
+  const other = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'other' });
+  await assert.rejects(() => send(other), rejectsWith('DAILY_SEND_LIMIT_REACHED'));
+  db.close();
+});
+
+test('an edit that slips in while an unconfirmed send is under way is blocked too', async () => {
+  const { db, provider, service } = setup();
+  const user = principal(['draft:write', 'draft:send']);
+  const { getDraft } = provider;
+  for (const offline of [false, true]) {
+    const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: `S ${offline}`, body: 'reviewed' });
+    let sends = 0;
+    provider.sendDraft = async (id) => {
+      sends += 1;
+      if (sends > 1) return;
+      await provider.updateDraft(id, { body: 'slipped in' }, false);
+      if (offline) {
+        provider.getDraft = async () => {
+          throw new Error('offline');
+        };
+      }
+      throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
+    };
+    const send = async () => service.sendDraft(user, 'work', draft.draftId, (await getDraft(draft.draftId)).contentSha256);
+    await assert.rejects(send, rejectsWith('SEND_RESULT_UNKNOWN'));
+    provider.getDraft = getDraft;
+    await assert.rejects(send, rejectsWith('SEND_BLOCKED'));
+    await assert.rejects(send, rejectsWith('SEND_BLOCKED'));
+    assert.equal(sends, 1);
+    await provider.updateDraft(draft.draftId, { body: 'a new decision' }, false);
+    await send();
+    assert.equal(sends, 2);
+  }
+  db.close();
 });

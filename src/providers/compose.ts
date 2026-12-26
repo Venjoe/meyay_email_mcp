@@ -99,19 +99,30 @@ function formatName(address: MailAddress | undefined): string {
   return address.name ? `${address.name} <${address.address}>` : address.address;
 }
 
+/** Refuses addresses that would be sent to but not shown, or lost when the draft is saved again. */
+function draftAddresses(payload: MailPart | undefined, name: string): string[] {
+  return parseAddressList(headerOf(payload, name), () => {
+    throw new AppError(
+      'UNSUPPORTED_ADDRESS',
+      `The draft's ${name} header has an address in a form that is not supported. Correct it in your mail program.`,
+      422
+    );
+  }).map((a) => a.address);
+}
+
 /** What the reviewer sees and approves. `revision` must change whenever the stored draft does. */
 export function toDraftSnapshot(
   draft: LoadedMessage,
   meta: { account: string; email: string; draftId: string; revision: string }
 ): DraftSnapshot {
   const { payload, text, html, files } = draft;
-  const replyTo = addressesOf(payload, 'Reply-To');
+  const replyTo = draftAddresses(payload, 'Reply-To');
   const content = {
     account: meta.account,
     ...(replyTo.length > 0 ? { replyTo } : {}),
-    to: addressesOf(payload, 'To'),
-    cc: addressesOf(payload, 'Cc'),
-    bcc: addressesOf(payload, 'Bcc'),
+    to: draftAddresses(payload, 'To'),
+    cc: draftAddresses(payload, 'Cc'),
+    bcc: draftAddresses(payload, 'Bcc'),
     subject: decodeHeaderWords(headerOf(payload, 'Subject')),
     bodyType: html !== undefined ? ('html' as const) : ('text' as const),
     body: (html ?? text ?? '').replace(/\r\n/g, '\n'),
@@ -120,7 +131,7 @@ export function toDraftSnapshot(
   return {
     ...content,
     draftId: meta.draftId,
-    from: addressesOf(payload, 'From')[0] ?? meta.email,
+    from: draftAddresses(payload, 'From')[0] ?? meta.email,
     autoCcApplied: false,
     contentSha256: computeDraftSha256({ ...content, revision: meta.revision }),
     lastModifiedAt: draft.receivedAt,

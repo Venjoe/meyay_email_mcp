@@ -422,7 +422,7 @@ test('an unconfirmed send is reported as unknown, a certain failure is not', asy
   await assert.rejects(() => provider.sendDraft('d'), hasCode('SEND_RESULT_UNKNOWN'));
 
   // Refused, or never connected: certainly not sent
-  const notConnected = ['ECONNREFUSED', 'ENOTFOUND', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID'];
+  const notConnected = ['ECONNREFUSED', 'ENOTFOUND', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'CERT_HAS_EXPIRED', 'INVALID_CA', 'CERT_SIGNATURE_FAILURE', 'HOSTNAME_MISMATCH', 'ERR_TLS_CERT_ALTNAME_INVALID'];
   for (const failure of [() => graphError(403), () => graphError(429), ...notConnected.map(lost)]) {
     answer = failure;
     await assert.rejects(() => provider.sendDraft('d'), hasCode('GRAPH_API_ERROR'));
@@ -438,4 +438,9 @@ test('a draft shows where replies go, and that is part of the hash', async (t) =
   const redirected = await makeProvider().getDraft('d');
   assert.deepEqual(redirected.replyTo, ['other@x.test']);
   assert.notEqual(redirected.contentSha256, plain.contentSha256);
+  // Only the domain is certain to ignore case
+  replyTo = [{ emailAddress: { address: 'Other@x.test' } }];
+  assert.notEqual((await makeProvider().getDraft('d')).contentSha256, redirected.contentSha256);
+  replyTo = [{ emailAddress: { address: 'other@X.test' } }];
+  assert.equal((await makeProvider().getDraft('d')).contentSha256, redirected.contentSha256);
 });

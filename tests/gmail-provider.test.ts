@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { EncryptedCredentialStore } from '../src/auth/crypto-store.js';
 import { GoogleOAuthTokenProvider } from '../src/auth/google-auth.js';
 import { GmailProvider } from '../src/providers/gmail-provider.js';
+import { computeSendFingerprint } from '../src/security/draft-hash.js';
 import { buildMime, decodeHeaderWords, parseAddressList, readBody, type MailPart } from '../src/providers/mime.js';
 import type { GmailOAuthAccountConfig } from '../src/types.js';
 
@@ -374,6 +375,8 @@ test('draft round trip: content, self-CC, revision-bound hash, send', async (t) 
   assert.equal(saved.draftId, draft.draftId);
   assert.equal(saved.body, body);
   assert.notEqual(saved.contentSha256, draft.contentSha256);
+  // ... but the same mail, should an earlier attempt to send it have been unconfirmed
+  assert.equal(computeSendFingerprint(saved), computeSendFingerprint(draft));
 
   await provider.sendDraft(draft.draftId);
   assert.deepEqual(JSON.parse(calls.at(-1)!.body), { id: draft.draftId });
@@ -523,4 +526,21 @@ test('text-only mail read as HTML is escaped', async (t) => {
   const id = add(textPart('1 < 2 <script>x</script>\nend'), ['INBOX']);
   const { body } = await provider.getMessage(id, { bodyFormat: 'html' });
   assert.equal(body, '1 &lt; 2 &lt;script&gt;x&lt;/script&gt;<br>\nend');
+});
+
+test('a draft with an address that cannot be shown and kept is refused', async (t) => {
+  const { provider, drafts, calls, add } = fakeGmail(t);
+  const headers = { From: SELF, To: 'a@x.test', Subject: 'S' };
+  for (const [name, value] of [
+    ['Reply-To', '"reply box"@x.test'],
+    ['Reply-To', 'ok@x.test, Desk <"reply box"@x.test>'],
+    ['Bcc', '"hidden box"@x.test'],
+  ] as const) {
+    drafts.set('r1', add(textPart('x', { ...headers, [name]: value }), ['DRAFT']));
+    await assert.rejects(() => provider.getDraft('r1'), hasCode('UNSUPPORTED_ADDRESS'), value);
+  }
+  // Unfinished input is no address, so it hides nothing
+  drafts.set('r1', add(textPart('x', { ...headers, To: 'a@x.test, bob', Cc: 'undisclosed-recipients:;' }), ['DRAFT']));
+  assert.deepEqual((await provider.getDraft('r1')).to, ['a@x.test']);
+  assert.ok(!calls.some((c) => c.path === '/drafts/send'));
 });
