@@ -14,7 +14,13 @@ import fs from 'node:fs';
 
 const ACCOUNTS = 'config/accounts.json';
 const USAGE = 'Usage: m365-account.mjs cert <alias> | enable <alias> <tenantId> <clientId>';
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Accepts an ID with or without dashes and returns it in the usual form. */
+function parseId(id) {
+  const parts = /^([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})$/i.exec(id);
+  if (!parts) throw new Error(`Not a tenant or client ID: ${id}`);
+  return parts.slice(1).join('-').toLowerCase();
+}
 
 function createPair(alias, keyPath, crtPath) {
   const result = spawnSync(
@@ -48,8 +54,8 @@ function enable(alias, tenantId, clientId, thumbprint) {
     throw new Error(`No graph_app_cert account named ${alias} in ${ACCOUNTS}.`);
   }
   Object.assign(account, {
-    tenantId: tenantId.toLowerCase(),
-    clientId: clientId.toLowerCase(),
+    tenantId,
+    clientId,
     certThumbprint: thumbprint,
     // Also right in the container, which runs in /app
     privateKeyPath: `./certs/${alias}.key.pem`,
@@ -65,11 +71,10 @@ function enable(alias, tenantId, clientId, thumbprint) {
 
 try {
   process.umask(0o077);
-  const [command, alias, ...ids] = process.argv.slice(2);
-  if (!(command === 'cert' && ids.length === 0) && !(command === 'enable' && ids.length === 2)) throw new Error(USAGE);
+  const [command, alias, ...rawIds] = process.argv.slice(2);
+  if (rawIds.length !== { cert: 0, enable: 2 }[command]) throw new Error(USAGE);
   if (!/^[a-z0-9_-]+$/.test(alias ?? '')) throw new Error(`Invalid alias: ${alias}`);
-  const badId = ids.find((id) => !UUID.test(id));
-  if (badId !== undefined) throw new Error(`Not a tenant or client ID: ${badId}`);
+  const ids = rawIds.map(parseId);
   if (!fs.existsSync(ACCOUNTS) || !fs.existsSync('certs')) throw new Error('Run this from the deployment directory.');
   // Files created by another user (for example through sudo) are unreadable in the container
   if (process.getuid && fs.statSync('certs').uid !== process.getuid()) {

@@ -82,7 +82,7 @@ docker compose exec -e HOTMAIL_CLIENT_ID="..." email-mcp-server node scripts/hot
 
 ### Without Docker (Windows, macOS, Linux)
 
-Needs Node.js 22.13 or newer. These commands work in PowerShell too:
+Needs Node.js 22.13 or newer. These commands work in PowerShell too; if it refuses to run `npm` because scripts are disabled, type `npm.cmd` instead:
 
 ```bash
 npm ci

@@ -115,11 +115,13 @@ Personal Microsoft accounts (MSA) do not support App-Only authentication, so Hot
 
 Run on the server (or on another computer, then copy `data/credentials.enc` securely to the server using the same `CREDENTIALS_MASTER_KEY`):
 
+Set `HOTMAIL_CLIENT_ID` in `.env` to the client ID from step 5.1 (the line is there, commented out), then:
+
 ```bash
 node scripts/hotmail-oauth.mjs --credential-key hotmail --email you@hotmail.com
 ```
 
-It reads `CREDENTIALS_MASTER_KEY` and `HOTMAIL_CLIENT_ID` (your app's client ID) from `.env` in the current folder, or from the environment.
+It reads `HOTMAIL_CLIENT_ID` and `CREDENTIALS_MASTER_KEY` from `.env` in the current folder, or from the environment.
 
 Open the printed Microsoft verification URL, enter the device code, sign in as `you@hotmail.com`, and approve permissions. The script refuses to save a token if you sign in with a different account, then writes `./data/credentials.enc` with mode `0600`.
 

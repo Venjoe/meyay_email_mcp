@@ -19,11 +19,11 @@ function tempDir(t: TestContext): string {
 
 /** The environment without settings of this server, which would hide those of the .env file. */
 function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env = { ...process.env, ...extra };
-  for (const line of fs.readFileSync('.env.example', 'utf8').matchAll(/^(?:# )?([A-Z_]+)=/gm)) {
-    if (!(line[1]! in extra)) delete env[line[1]!];
-  }
-  return env;
+  const settings = fs.readFileSync('.env.example', 'utf8').matchAll(/^(?:# )?([A-Z_]+)=/gm);
+  const names = new Set(['DOCKER_CONTAINER', ...Array.from(settings, (line) => line[1]!)]);
+  // Windows ignores the case of variable names
+  const others = Object.entries(process.env).filter(([name]) => !names.has(name.toUpperCase()));
+  return { ...Object.fromEntries(others), ...extra };
 }
 
 test('the CLI reads .env in the working directory, and the real environment wins', (t) => {
@@ -124,7 +124,7 @@ test('m365-account.mjs creates a certificate and enables the account', { skip: n
   assert.equal(fs.readFileSync(accountsPath, 'utf8'), original);
   assert.equal(fs.readdirSync(path.join(dir, 'config')).length, 1);
 
-  const enabled = run('enable', 'work', tenant, client);
+  const enabled = run('enable', 'work', tenant.replaceAll('-', ''), client);
   assert.equal(enabled.status, 0, enabled.stderr);
   assert.deepEqual(JSON.parse(fs.readFileSync(accountsPath, 'utf8')).accounts, [
     {
