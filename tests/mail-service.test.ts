@@ -731,3 +731,64 @@ test('moving or deleting a draft that may be out first notes its content', async
   }
   db.close();
 });
+
+test('content that may be out is noted at the first chance, whatever ID or tool is used', async () => {
+  const { db, provider, service } = setup(undefined, { dailySendLimit: 20 });
+  const user = principal(['mail:read', 'mail:move', 'draft:write', 'draft:send']);
+  const stored = { getDraft: provider.getDraft, updateDraft: provider.updateDraft };
+  const alias = (id: string) => `message-of-${id}`;
+  // Like Gmail, accept the ID of the draft's message as well
+  const canonical = (id: string) => id.replace('message-of-', '');
+  const online = {
+    getDraft: (id: string) => stored.getDraft(canonical(id)),
+    updateDraft: (id: string, input: object, cc: boolean) => stored.updateDraft(canonical(id), input, cc),
+  };
+  let failure: Error;
+  const failToSend = async (subject: string) => {
+    const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject, body: 'reviewed' });
+    provider.sendDraft = async (id) => {
+      await online.updateDraft(id, { body: 'slipped in' }, false);
+      provider.getDraft = async (other) => {
+        if (canonical(other) === draft.draftId) throw failure;
+        return online.getDraft(other);
+      };
+      throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
+    };
+    await assert.rejects(
+      () => service.sendDraft(user, 'work', alias(draft.draftId), draft.contentSha256),
+      rejectsWith('SEND_RESULT_UNKNOWN')
+    );
+    return draft.draftId;
+  };
+  const send = async (id: string) => service.sendDraft(user, 'work', id, (await online.getDraft(id)).contentSha256);
+  Object.assign(provider, online);
+
+  failure = new Error('offline');
+  const first = await failToSend('other ID');
+  Object.assign(provider, online);
+  await assert.rejects(() => send(first), rejectsWith('SEND_BLOCKED'));
+
+  const second = await failToSend('read, edited and restored');
+  Object.assign(provider, online);
+  await service.getDraft(user, 'work', second);
+  await online.updateDraft(second, { body: 'edited elsewhere' }, false);
+  await service.getDraft(user, 'work', second);
+  await online.updateDraft(second, { body: 'slipped in' }, false);
+  await assert.rejects(() => send(second), rejectsWith('SEND_BLOCKED'));
+
+  // While it cannot be read, nothing moves, as the ID given may be another one of the same draft
+  await failToSend('offline');
+  await assert.rejects(() => service.moveMessage(user, 'work', 'm-safe', 'archive'), /offline/);
+  Object.assign(provider, online);
+  await service.moveMessage(user, 'work', 'm-safe', 'archive');
+
+  // A draft that is gone, or that the server refuses to handle, does not hold up the account
+  for (const error of [new AppError('GRAPH_API_ERROR', 'gone', 404), new AppError('UNSUPPORTED_ADDRESS', 'odd', 422)]) {
+    failure = error;
+    const id = await failToSend(error.code);
+    await service.moveMessage(user, 'work', 'm-safe', 'archive');
+    Object.assign(provider, online);
+    if (error.statusCode === 422) await assert.rejects(() => send(id), rejectsWith('SEND_BLOCKED'));
+  }
+  db.close();
+});

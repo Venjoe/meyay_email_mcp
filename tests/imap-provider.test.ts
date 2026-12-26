@@ -427,7 +427,22 @@ test('saving a foreign draft unchanged does not make it another mail', async (t)
 test('the copy to oneself always goes to the address of the account', async (t) => {
   const { provider, outgoing } = fakeMailbox(t);
   const draft = await provider.createDraft({ to: ['a@x.test'], cc: ['ME@mail.test'], subject: 's', body: 'x' }, true);
-  assert.deepEqual(draft.cc, ['ME@mail.test']);
-  await provider.sendDraft(draft.draftId);
+  // The review shows it that way too, so another spelling does not make another mail
+  assert.deepEqual(draft.cc, [SELF]);
+  const respelled = await provider.updateDraft(draft.draftId, { cc: ['Me@mail.test'] }, true);
+  assert.equal(computeSendFingerprint(respelled), computeSendFingerprint(draft));
+  await provider.sendDraft(respelled.draftId);
   assert.deepEqual(outgoing[0]!.envelope.to, ['a@x.test', SELF]);
+});
+
+test('a file name encoded many times over is decoded only so far, and then stays the same', async (t) => {
+  const { provider, add } = fakeMailbox(t);
+  const name = `=?UTF-8?Q?=3D?=${'?UTF-8?Q?=3D?='.repeat(500)}`;
+  const raw = `From: ${SELF}\r\nTo: a@x.test\r\nCc: ${SELF}\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n--b\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename*=UTF-8''${encodeURIComponent(name)}\r\n\r\nx\r\n--b--`;
+  const plain = await provider.getDraft(add('Draft', raw.replace(encodeURIComponent(name), encodeURIComponent('1+1=?.txt'))));
+  assert.equal(plain.attachments[0]!.name, '1+1=?.txt');
+  const draft = await provider.getDraft(add('Draft', raw));
+  assert.match(draft.attachments[0]!.name, /^=_UTF-8/);
+  const saved = await provider.updateDraft(draft.draftId, {}, true);
+  assert.equal(saved.attachments[0]!.name, draft.attachments[0]!.name);
 });

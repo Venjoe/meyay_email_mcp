@@ -565,8 +565,11 @@ export class ImapProvider implements MailProvider {
     const draftId = this.encodeId(ref);
     // Stored messages never change in IMAP: every edit creates a new one with a new ID
     const snapshot = toDraftSnapshot(loaded, { account: this.accountAlias, email: this.email, draftId, revision: draftId });
-    // SMTP sends under the account's own address, whatever sender the stored draft names
-    return { ...snapshot, from: this.email };
+    // SMTP sends under the account's own address, whatever sender the stored draft names. As a
+    // recipient that address counts in any case, as it does for the copy to oneself.
+    const self = this.email.toLowerCase();
+    const own = (addresses: string[]) => addresses.map((a) => (a.toLowerCase() === self ? this.email : a));
+    return { ...snapshot, from: this.email, to: own(snapshot.to), cc: own(snapshot.cc), bcc: own(snapshot.bcc) };
   }
 
   async getDraft(draftId: string): Promise<DraftSnapshot> {
@@ -686,9 +689,7 @@ export class ImapProvider implements MailProvider {
     });
 
     const { message, messageId, ref } = prepared;
-    // The account's own address counts in any case, as it does for the copy to oneself
-    const toEnvelope = (a: string) => (a.trim().toLowerCase() === this.email.toLowerCase() ? this.email : lowerDomain(a));
-    const recipients = [...new Set([...message.to, ...message.cc, ...message.bcc].map(toEnvelope))];
+    const recipients = [...new Set([...message.to, ...message.cc, ...message.bcc].map(lowerDomain))];
     const mime = buildMime({ ...message, bcc: [] });
     // Only the files of drafts from other mail programs have been checked so far
     assertMessageFits(mime);

@@ -36,11 +36,16 @@ export interface ComposedMessage {
   autoCcApplied: boolean;
 }
 
-/** Decodes until nothing is left to decode, so that a file keeps its name when a draft is saved. */
+/** Leaves nothing to decode in the name, so that a file keeps it when a draft is saved. */
 function fileName(part: MailPart): string {
   let name = part.filename ?? '';
-  for (let next = decodeHeaderWords(name); next !== name; next = decodeHeaderWords(name)) name = next;
-  return name || 'unnamed';
+  // Senders can nest encodings without end, but nobody does so for a good reason
+  for (let i = 0; i < 5; i += 1) {
+    const decoded = decodeHeaderWords(name);
+    if (decoded === name) return name || 'unnamed';
+    name = decoded;
+  }
+  return name.replace(/=\?/g, '=_') || 'unnamed';
 }
 
 export function fileMeta(part: MailPart): AttachmentMeta {

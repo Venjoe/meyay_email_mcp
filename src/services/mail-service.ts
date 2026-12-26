@@ -66,8 +66,8 @@ export class MailService {
    * survives a move and ends with any real edit, wherever it was made.
    */
   private readonly unconfirmedSends = new Set<string>();
-  /** Drafts whose content could not be read again after an unconfirmed send: "alias draftId". */
-  private readonly unreadUnconfirmedDrafts = new Set<string>();
+  /** Drafts whose content was not read again after an unconfirmed send: draft ID to account alias. */
+  private readonly unreadUnconfirmedDrafts = new Map<string, string>();
 
   constructor(options: MailServiceOptions) {
     for (const acc of options.accounts) {
@@ -195,7 +195,7 @@ export class MailService {
 
   private async move(config: AccountConfig, provider: MailProvider, messageId: string, folder: string): Promise<MoveResult> {
     return this.draftLock.run(config.alias, async () => {
-      await this.blockUnreadDraft(config, provider, messageId);
+      await this.blockUnreadDrafts(config, provider);
       return provider.moveMessage(messageId, folder);
     });
   }
@@ -492,7 +492,10 @@ export class MailService {
 
   async getDraft(principal: ClientPrincipal, accountAlias: string, draftId: string): Promise<DraftSnapshot> {
     assertScope(principal, 'mail:read');
-    const { provider } = this.resolveAccount(principal, accountAlias);
+    const { config, provider } = this.resolveAccount(principal, accountAlias);
+    if ([...this.unreadUnconfirmedDrafts.values()].includes(config.alias)) {
+      await this.draftLock.run(config.alias, () => this.blockUnreadDrafts(config, provider));
+    }
     return provider.getDraft(draftId);
   }
 
@@ -505,7 +508,7 @@ export class MailService {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
     const draft = await this.draftLock.run(config.alias, async () => {
-      await this.blockUnreadDraft(config, provider, draftId);
+      await this.blockUnreadDrafts(config, provider);
       return provider.updateDraft(draftId, input, config.autoCcSelf);
     });
     this.draftStore.upsert({
@@ -531,7 +534,7 @@ export class MailService {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
     await this.draftLock.run(config.alias, async () => {
-      await this.blockUnreadDraft(config, provider, draftId);
+      await this.blockUnreadDrafts(config, provider);
       await provider.deleteDraft(draftId);
     });
     this.draftStore.remove(config.alias, draftId);
@@ -569,18 +572,23 @@ export class MailService {
 
   /**
    * What was sent may not be what was read before, so the first content seen since then counts.
-   * Changing or moving a draft needs this first: afterwards it is too late to tell what may be out.
+   * Runs before drafts are read, changed or moved: afterwards it is too late to tell what may be
+   * out. All drafts of the account are looked at, since one draft can have several IDs.
    */
-  private async blockUnreadDraft(
-    config: AccountConfig,
-    provider: MailProvider,
-    draftId: string,
-    current?: DraftSnapshot
-  ): Promise<void> {
-    const key = `${config.alias} ${draftId}`;
-    if (!this.unreadUnconfirmedDrafts.has(key)) return;
-    this.unconfirmedSends.add(computeSendFingerprint(current ?? (await provider.getDraft(draftId))));
-    this.unreadUnconfirmedDrafts.delete(key);
+  private async blockUnreadDrafts(config: AccountConfig, provider: MailProvider): Promise<void> {
+    for (const [draftId, alias] of this.unreadUnconfirmedDrafts) {
+      if (alias !== config.alias) continue;
+      try {
+        this.unconfirmedSends.add(computeSendFingerprint(await provider.getDraft(draftId)));
+      } catch (err) {
+        const status = err instanceof AppError ? err.statusCode : 0;
+        // The server refuses to handle this draft, so it cannot be sent as it is
+        if (status === 422) continue;
+        // Anything but a draft that is gone may be over soon
+        if (![400, 404, 410].includes(status)) throw err;
+      }
+      this.unreadUnconfirmedDrafts.delete(draftId);
+    }
   }
 
   private async verifyAndSendDraft(
@@ -590,6 +598,7 @@ export class MailService {
     draftId: string,
     expectedSha256: string
   ): Promise<SendResult> {
+    await this.blockUnreadDrafts(config, provider);
     const latest = await provider.getDraft(draftId);
     if (latest.contentSha256.toLowerCase() !== expectedSha256.trim().toLowerCase()) {
       this.auditStore.record({
@@ -612,7 +621,6 @@ export class MailService {
     }
 
     const fingerprint = computeSendFingerprint(latest);
-    await this.blockUnreadDraft(config, provider, draftId, latest);
     if (this.unconfirmedSends.has(fingerprint)) {
       this.auditStore.record({
         clientId: principal.clientId,
@@ -676,9 +684,8 @@ export class MailService {
           details: { reason: 'send_result_unknown', verifiedSha256: latest.contentSha256 },
         });
         // An edit made elsewhere just before the sending may have gone out instead
-        const current = await provider.getDraft(draftId).catch(() => null);
-        if (current) this.unconfirmedSends.add(computeSendFingerprint(current));
-        else this.unreadUnconfirmedDrafts.add(`${config.alias} ${draftId}`);
+        this.unreadUnconfirmedDrafts.set(latest.draftId, config.alias);
+        await this.blockUnreadDrafts(config, provider).catch(() => undefined);
       }
       throw err;
     }
