@@ -1,7 +1,7 @@
 import type { EncryptedCredentialStore } from '../auth/crypto-store.js';
 import { GoogleOAuthTokenProvider } from '../auth/google-auth.js';
 import { GraphAppCertTokenProvider, GraphDelegatedOAuthTokenProvider } from '../auth/graph-auth.js';
-import type { AccountConfig, ServerConfig } from '../types.js';
+import type { AccountConfig, Readiness, ServerConfig } from '../types.js';
 import { GmailProvider } from './gmail-provider.js';
 import { GraphMailProvider } from './graph-provider.js';
 import { ImapProvider } from './imap-provider.js';
@@ -11,7 +11,7 @@ import type { MailProvider } from './mail-provider.js';
 export interface Connection {
   provider: MailProvider;
   /** Whether the sign-in is stored, without contacting the mail server. */
-  checkReadiness(): { ok: boolean; detail: string };
+  checkReadiness(): Readiness;
 }
 
 export function createConnection(

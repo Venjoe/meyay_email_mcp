@@ -1,0 +1,87 @@
+import fs from 'node:fs';
+import readline from 'node:readline/promises';
+import type { AccountConfig } from '../types.js';
+import type { Operator, SignIns } from '../services/sign-in.js';
+
+const operator: Operator = { actor: 'cli:local', isAllowed: () => true };
+
+/** Asks for a secret without showing it. */
+function readHidden(prompt: string): Promise<string> {
+  const { stdin, stderr } = process;
+  if (!stdin.isTTY) throw new Error('Run this in a terminal, so that secrets can be entered without being shown.');
+  return new Promise((resolve, reject) => {
+    let value = '';
+    const finish = (settle: () => void) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.off('data', read);
+      stderr.write('\n');
+      settle();
+    };
+    const read = (chunk: string) => {
+      // Terminals may wrap pasted text in these markers
+      for (const char of chunk.replace(/\x1b\[20[01]~/g, '')) {
+        if (char === '\r' || char === '\n') return finish(() => resolve(value));
+        if (char === '\x03' || char === '\x04') return finish(() => reject(new Error('Cancelled. Nothing was saved.')));
+        if (char === '\x7f' || char === '\b') value = value.slice(0, -1);
+        else value += char;
+      }
+    };
+    stderr.write(prompt);
+    stdin.setRawMode(true);
+    stdin.setEncoding('utf8');
+    stdin.on('data', read);
+    stdin.resume();
+  });
+}
+
+async function ask(prompt: string): Promise<string> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await rl.question(prompt);
+  } finally {
+    rl.close();
+  }
+}
+
+/** `account sign-in`: the same as in the web console, for computers without a browser. */
+export async function signIn(signIns: SignIns, account: AccountConfig, clientFile?: string): Promise<void> {
+  const { alias, email } = account;
+  if (clientFile !== undefined && account.provider !== 'gmail_oauth') throw new Error('--client is only for Gmail accounts.');
+
+  if (account.provider === 'graph_app_cert') {
+    throw new Error(`'${alias}' signs in with a certificate: use m365-account cert ${alias}. See scripts/setup-m365-app-notes.md.`);
+  }
+  if (account.provider === 'imap_password') {
+    // Before the password is entered: the settings may have been changed by someone else
+    console.error(`It will be sent to ${account.imapHost} and ${account.smtpHost}. Press Ctrl+C if these are not the servers of your provider.`);
+    const password = await readHidden(`App password for ${email} (not shown): `);
+    console.error('Signing in ...');
+    await signIns.savePassword(alias, password, operator);
+  } else {
+    let started: { id: string };
+    if (account.provider === 'graph_delegated_oauth') {
+      const code = await signIns.startMicrosoft(alias, operator);
+      started = code;
+      console.error(`Open ${code.verificationUri} in any browser, enter the code ${code.userCode} and sign in as ${email}.\nWaiting ...`);
+      await code.finished;
+    } else {
+      // Nothing listens there. The browser shows the address, which is all that is needed
+      const start = (clientJson?: string) => signIns.startGoogle(alias, operator, { clientJson, redirectUri: 'http://127.0.0.1:8765/' });
+      const google = await start(clientFile === undefined ? undefined : fs.readFileSync(clientFile, 'utf8')).catch(async (err) => {
+        if (err.code !== 'MISSING_GOOGLE_CLIENT' || !process.stdin.isTTY) throw err;
+        // In a container the file is out of reach. Google writes it as one line
+        return start(await readHidden('Paste the contents of client_secret_….json from Google Cloud (not shown): '));
+      });
+      started = google;
+      console.error(
+        `Open this address in any browser and sign in as ${email}:\n\n${google.url}\n\n` +
+          `At the end the browser cannot open a page that starts with ${google.redirectUri}. This is expected: copy its whole address.`
+      );
+      await signIns.finishGoogle(google.id, await ask('Address: '));
+    }
+    const result = signIns.status(alias, started.id);
+    if (result.status === 'failed') throw new Error(result.message);
+  }
+  console.log(`Signed in as ${email}. The sign-in is stored encrypted for '${alias}'.`);
+}

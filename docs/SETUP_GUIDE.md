@@ -78,10 +78,11 @@ docker compose up -d --build
 
 ### Mailboxes
 
-Mailboxes are added, changed and removed while the server runs; no restart is needed. The Web console has a tab for this (**邮箱账户**), and the CLI does the same. Sign-ins are stored with the CLI only: the console shows the command. When the IMAP or SMTP server of an account changes, its app password is deleted and has to be entered again. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
+Mailboxes are added, changed and removed while the server runs; no restart is needed. The Web console has a tab for this (**邮箱账户**), which also signs in to every type of mailbox, and the CLI does the same with `account sign-in`. A sign-in is stored only after it opened the right mailbox. If a provider later refuses it, the console shows a warning and `/health` reports the account as not ready until somebody signs in again. When the IMAP or SMTP server of an account changes, its app password is deleted and has to be entered again. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
 
 ```bash
 docker compose exec meyay-email-mcp meyay-email-mcp account list
+docker compose exec meyay-email-mcp meyay-email-mcp account sign-in hotmail
 docker compose exec meyay-email-mcp meyay-email-mcp account test work
 docker compose exec meyay-email-mcp meyay-email-mcp account disable work
 docker compose exec meyay-email-mcp meyay-email-mcp account remove work --yes
@@ -114,7 +115,7 @@ Summary for each tenant, after `docker compose exec meyay-email-mcp meyay-email-
    - `Mail.Send`
    - Admin consent granted **and** `appRoleAssignments` verified on the service principal.
 2. Restrict mailbox access with Exchange Online **Application Access Policy** (`RestrictAccess`) so the app can ONLY access that single mailbox.
-3. Create the certificate, upload its public part to the app registration, then save the IDs and enable the account:
+3. Create the certificate, upload its public part to the app registration, then save the IDs and enable the account. In the console, **登录** next to the account does this, and switches to the certificate only if it opens the mailbox. With the CLI:
    ```bash
    docker compose exec -T meyay-email-mcp meyay-email-mcp m365-account cert work > work.crt.pem
    docker compose exec meyay-email-mcp meyay-email-mcp m365-account enable work TENANT_ID CLIENT_ID
@@ -144,19 +145,15 @@ Personal Microsoft accounts (MSA) do not support App-Only authentication, so Hot
    docker compose exec meyay-email-mcp meyay-email-mcp account add hotmail --provider graph_delegated_oauth --email you@hotmail.com --client-id CLIENT_ID
    ```
 
-### 5.2 Run the Device Code Authorization Helper
+### 5.2 Sign In
 
-Run on the server (or on another computer, then copy `data/credentials.enc` securely to the server using the same `CREDENTIALS_MASTER_KEY`):
-
-Set `HOTMAIL_CLIENT_ID` in `.env` to the client ID from step 5.1 (the line is there, commented out), then:
+In the console, choose **登录** next to the account. It shows a code and a link to Microsoft's page, which you can open on any device. Or use the CLI:
 
 ```bash
-node scripts/hotmail-oauth.mjs --credential-key hotmail --email you@hotmail.com
+docker compose exec meyay-email-mcp meyay-email-mcp account sign-in hotmail
 ```
 
-It reads `HOTMAIL_CLIENT_ID` and `CREDENTIALS_MASTER_KEY` from `.env` in the current folder, or from the environment.
-
-Open the printed Microsoft verification URL, enter the device code, sign in as `you@hotmail.com`, and approve permissions. The script refuses to save a token if you sign in with a different account, then writes `./data/credentials.enc` with mode `0600`.
+Enter the code, sign in as `you@hotmail.com`, and approve the permissions. If you sign in with a different account, nothing is saved. The refresh token is stored encrypted in `data/credentials.enc`.
 
 ### 5.3 Gmail (optional)
 
@@ -347,7 +344,7 @@ Or click **Rotate (轮换)** in the Web console. Editing `config/clients.json` d
 - **`403 FORBIDDEN_SCOPE` / `FORBIDDEN_ACCOUNT`**: Client lacks permission for the requested tool or account alias.
 - **`403 ALLOWLIST_PROTECTED`**: A bot tried moving a verified allowlisted sender to `junk`/`trash`. Only override if intentional and authorized.
 - **`409 DRAFT_HASH_MISMATCH`**: Draft changed after review. Call `get_draft`, show the updated draft to the user, and obtain fresh confirmation.
-- **`OAUTH_REFRESH_FAILED` (Hotmail)**: Refresh token was revoked/expired. Re-run `scripts/hotmail-oauth.mjs`.
+- **`OAUTH_REFRESH_FAILED` (Hotmail)**: Refresh token was revoked/expired. Sign in again, in the console with **重新登录** or with `account sign-in`.
 - **`OAUTH_REFRESH_FAILED` (Gmail)**: See the troubleshooting section of `scripts/setup-gmail-notes.md`.
 - **`MAIL_AUTH_FAILED`, `SEND_RESULT_UNKNOWN` and other IMAP/SMTP errors**: See the troubleshooting section of `scripts/setup-imap-notes.md`.
 - **`GRAPH_API_ERROR (403)` on Office 365**: Confirm Entra `appRoleAssignments` AND Exchange Application Access Policy both allow that mailbox.

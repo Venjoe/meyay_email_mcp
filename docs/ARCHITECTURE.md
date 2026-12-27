@@ -62,6 +62,14 @@ Personal Microsoft accounts do not support App-Only auth. On a headless server w
 - Writes are **atomic** (write temp file → `rename` → `chmod 0600`).
 - Every refresh executes inside an in-process **mutex**, preventing concurrent bot requests from racing and invalidating a rotating refresh token.
 
+### Signing in to mailboxes
+`SignIns` serves the Web console and the CLI. A sign-in is stored only after it opened the mailbox of the account, and only if the account did not change and the person is still logged in at that moment.
+- App passwords pass through the console once, are tried on both servers, and are never returned, logged or audited. They are kept with the servers they were entered for.
+- Microsoft uses the device code flow, with the server asking for the result. Google does not offer it for Gmail, so the browser returns to a loopback address: to the console if both run on one computer, else the person pastes the address. PKCE and the random `state` make the address useless without the server.
+- `/admin/oauth/google` is the only console address without a login, because the `SameSite=Strict` cookie does not come along from Google. It accepts only the `state` of a waiting sign-in.
+- A sign-in that the provider refuses is marked (`refusedAt`) in the credential store, so all processes and the console know, and the mark goes away with the next success.
+- Sign-ins are limited to 10 per minute, and the console page allows only its own script (Content Security Policy).
+
 ### Accounts
 Accounts are in SQLite, without any secret. Every request reads them again, so changes by the CLI count at once in all servers that share the database; a connection is replaced when its account's revision changes. Operations that already run finish on the old connection. Drafts are stricter: changing or removing an account takes the account's draft lock, so it waits for a draft that is being saved or sent, and whatever waited behind it is refused (`ACCOUNT_CHANGED`).
 
@@ -88,7 +96,8 @@ Accounts are in SQLite, without any secret. Every request reads them again, so c
 - `src/config.ts` — Zod validation for env, account settings, and `clients.json`.
 - `src/auth/rbac.ts` — Timing-safe SHA-256 Bearer auth and scope/account assertions.
 - `src/auth/crypto-store.ts` — AES-256-GCM encrypted store with atomic writes and mutex.
-- `src/auth/file-lock.ts` — lock (`credentials.enc.lock`) that keeps the server and the sign-in scripts from overwriting each other's changes.
+- `src/auth/file-lock.ts` — lock (`credentials.enc.lock`) that keeps the server and the CLI from overwriting each other's changes.
+- `src/auth/oauth-sign-in.ts` — The sign-in with Microsoft (device code) and Google (authorization code with PKCE).
 - `src/auth/google-auth.ts` — Gmail OAuth2 token refresh, bound to the configured mailbox.
 - `src/auth/certificate.ts` — Creates and reads the certificates of app-only accounts; the private keys are kept in the encrypted store.
 - `src/auth/graph-auth.ts` — MSAL App-Only certificate provider + MSA delegated OAuth2 provider.
@@ -97,6 +106,7 @@ Accounts are in SQLite, without any secret. Every request reads them again, so c
 - `src/security/` — `analyzer.ts` (spam/phishing/spoofing engine) and `draft-hash.ts`.
 - `src/services/account-registry.ts` — The accounts in the database with their open connections, compared at every use.
 - `src/services/account-admin.ts` — Adding, changing and removing accounts.
+- `src/services/sign-in.ts` — Checking and storing sign-ins, for the console and the CLI.
 - `src/services/mail-service.ts` — Business rules, policy enforcement, audit logging, undo, daily send caps.
 - `src/mcp/server.ts` — Per-principal MCP tool registration.
 - `src/setup.ts` — What both ways to connect share: settings, database, providers, `MailService`.

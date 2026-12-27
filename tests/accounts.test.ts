@@ -18,6 +18,7 @@ import { ImapSession, passwordServers } from '../src/providers/imap-session.js';
 import type { MailProvider } from '../src/providers/mail-provider.js';
 import { AccountAdmin } from '../src/services/account-admin.js';
 import { AccountRegistry } from '../src/services/account-registry.js';
+import { SignIns } from '../src/services/sign-in.js';
 import { MailService } from '../src/services/mail-service.js';
 import { createAdminRouter } from '../src/http/admin-routes.js';
 import type { AccountConfig, ClientPrincipal, ImapPasswordAccountConfig } from '../src/types.js';
@@ -241,7 +242,7 @@ test('the CLI manages accounts, and imports the old files before any change', (t
   assert.equal(added.status, 0, added.stderr);
   const { account, nextStep } = JSON.parse(added.stdout);
   assert.deepEqual([account.imapPort, account.smtpPort, account.autoCcSelf, account.credentialKey], [1, 465, false, 'yahoo']);
-  assert.match(nextStep, /imap-password --account yahoo/);
+  assert.match(nextStep, /account sign-in yahoo/);
   assert.match(run('list').stdout, /^old .*\nyahoo .*ENABLED.*me@y\.test/);
 
   for (const args of [
@@ -284,9 +285,13 @@ test('the web console manages accounts, and never sends an app password to anoth
     } as unknown as MailProvider,
     checkReadiness: () => ({ ok: credentials.has('credentialKey' in account ? account.credentialKey! : ''), detail: '' }),
   }));
+  const accountAdmin = (actor: string) => new AccountAdmin({ accounts: store, audit, credentials, actor, lockPath: dbPath });
+  const signIns = new SignIns({
+    accounts: store, audit, credentials, accountAdmin, connect: () => assert.fail(),
+    verifyPassword: async (_account, { password }) => assert.equal(password, 'secret'),
+  });
   const app = express().use(express.json()).use('/admin', createAdminRouter({
-    adminStore, auditStore: audit, accounts, defaultBindIp: '127.0.0.1', defaultPort: 1, sessionTtlHours: 1,
-    accountAdmin: (actor) => new AccountAdmin({ accounts: store, audit, credentials, actor, lockPath: dbPath }),
+    adminStore, auditStore: audit, accounts, defaultBindIp: '127.0.0.1', defaultPort: 1, sessionTtlHours: 1, accountAdmin, signIns,
   }));
   const server = app.listen(0, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -304,12 +309,10 @@ test('the web console manages accounts, and never sends an app password to anoth
   assert.equal((await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap })).status, 403);
   headers = { ...headers, 'X-CSRF-Token': login.csrfToken };
 
-  const added = await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap });
+  const added = await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap, password: 'sec ret' });
   assert.deepEqual([added.status, added.account.credentialKey], [201, 'work']);
-  assert.match(added.signInStep, /imap-password --account work/);
+  assert.match(added.signInStep, /account sign-in work/);
   const entry = async () => (await call('GET', '/accounts')).accounts.find((a: any) => a.account.alias === 'work');
-  assert.equal((await entry()).signIn.ok, false);
-  await credentials.set('work', { password: 'secret', accountHint: 'me@x.test', updatedAt: '' });
   assert.equal((await entry()).signIn.ok, true);
   assert.doesNotMatch(JSON.stringify(await call('GET', '/accounts')), /secret/);
 
@@ -346,7 +349,7 @@ test('the web console manages accounts, and never sends an app password to anoth
   assert.deepEqual([removed.status, removed.credential, store.list().length], [200, 'deleted', 0]);
   // Left behind, for example when the file was locked
   await credentials.set('work', { password: 'secret', accountHint: 'me@x.test', updatedAt: '' });
-  assert.equal((await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap })).code, 'CREDENTIAL_KEY_IN_USE');
+  assert.equal((await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap, password: 'secret' })).code, 'CREDENTIAL_KEY_IN_USE');
   assert.ok(audit.list({ account: 'admin', limit: 20 }).every((log) => log.clientId === 'web:admin'));
 });
 
@@ -387,7 +390,7 @@ test('an account can sign in at every moment of a certificate change, and a pass
   assert.equal('credentialKey' in firm && firm.credentialKey, 'cert:firm-cert');
   await credentials.set('work', { password: 'secret', updatedAt: '' });
   const { version } = store.getStored('work');
-  // As imap-password does it, at the worst moment
+  // As a sign-in does it, at the worst moment
   const saving = admin.update('work', { imapHost: 'b.test' });
   const late = credentials.set('work', { password: 'secret', updatedAt: '' }, () => assert.equal(store.getStored('work').version, version));
   const [saved, refused] = await Promise.allSettled([saving, late]);

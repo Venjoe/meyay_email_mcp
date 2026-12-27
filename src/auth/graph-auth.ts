@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfidentialClientApplication } from '@azure/msal-node';
@@ -5,14 +6,18 @@ import {
   AppError,
   type GraphAppCertAccountConfig,
   type GraphDelegatedOAuthAccountConfig,
+  type Readiness,
 } from '../types.js';
 import { thumbprint } from './certificate.js';
 import type { EncryptedCredentialStore } from './crypto-store.js';
+import { isRefused } from './oauth-sign-in.js';
 
 export interface AccessTokenProvider {
   getAccessToken(): Promise<string>;
-  checkReadiness(): { ok: boolean; detail: string };
+  checkReadiness(): Readiness;
 }
+
+export const signInHint = (alias: string) => `Sign in to it in the web console, or with the CLI: account sign-in ${alias}`;
 
 const certificateHint = (alias: string) => `Run m365-account cert ${alias} to create one. See scripts/setup-m365-app-notes.md.`;
 
@@ -58,7 +63,7 @@ export class GraphAppCertTokenProvider implements AccessTokenProvider {
     return this.cca;
   }
 
-  checkReadiness(): { ok: boolean; detail: string } {
+  checkReadiness(): Readiness {
     const { alias, credentialKey, privateKeyPath } = this.config;
     if (!credentialKey) {
       const keyPath = path.resolve(privateKeyPath ?? '');
@@ -67,9 +72,16 @@ export class GraphAppCertTokenProvider implements AccessTokenProvider {
         : { ok: false, detail: `Missing private key at ${keyPath}` };
     }
     if (!this.store) return { ok: false, detail: 'CREDENTIALS_MASTER_KEY is not configured' };
-    return this.store.has(credentialKey)
-      ? { ok: true, detail: 'App-only certificate key present (encrypted)' }
-      : { ok: false, detail: `No private key stored. ${certificateHint(alias)}` };
+    const stored = this.store.peek(credentialKey);
+    const configured = this.config.certThumbprint.replace(/:/g, '').trim();
+    const isNext = stored?.next && thumbprint(stored.next.certificate) === configured;
+    const { privateKey, certificate } = (isNext ? stored.next : stored) ?? {};
+    if (!privateKey) return { ok: false, detail: `No private key stored. ${certificateHint(alias)}` };
+    const expiresAt = certificate && new Date(new X509Certificate(certificate).validTo).toISOString();
+    if (expiresAt && Date.parse(expiresAt) <= Date.now()) {
+      return { ok: false, expired: true, expiresAt, detail: `The certificate has expired. Renew it in the web console, or with m365-account cert ${alias} --renew.` };
+    }
+    return { ok: true, detail: 'App-only certificate key present (encrypted)', expiresAt };
   }
 
   async getAccessToken(): Promise<string> {
@@ -110,15 +122,18 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
     this.store = store;
   }
 
-  checkReadiness(): { ok: boolean; detail: string } {
+  checkReadiness(): Readiness {
     if (!this.store) {
       return { ok: false, detail: 'CREDENTIALS_MASTER_KEY is not configured' };
     }
     if (!this.store.has(this.config.credentialKey)) {
       return {
         ok: false,
-        detail: `No refresh token stored under credentialKey '${this.config.credentialKey}'. Run scripts/hotmail-oauth.mjs --email <address> (npm package: meyay-email-mcp hotmail-oauth --email <address>).`,
+        detail: `No refresh token stored under credentialKey '${this.config.credentialKey}'. ${signInHint(this.config.alias)}`,
       };
+    }
+    if (this.store.peek(this.config.credentialKey)?.refusedAt) {
+      return { ok: false, expired: true, detail: `Microsoft no longer accepts the stored sign-in. ${signInHint(this.config.alias)}` };
     }
     return { ok: true, detail: 'Delegated OAuth2 refresh token present (encrypted)' };
   }
@@ -136,7 +151,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
       );
     }
 
-    return this.store.update(this.config.credentialKey, async (current) => {
+    const result = await this.store.update<string | AppError>(this.config.credentialKey, async (current) => {
       // Double-check cache after acquiring the mutex
       if (this.cachedToken && Date.now() < this.cachedToken.expiresAtMs - 60_000) {
         return { result: this.cachedToken.accessToken };
@@ -145,7 +160,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
       if (!current?.refreshToken) {
         throw new AppError(
           'MISSING_REFRESH_TOKEN',
-          `No OAuth refresh token found for '${this.config.alias}'. Run scripts/hotmail-oauth.mjs --email <address> (npm package: meyay-email-mcp hotmail-oauth --email <address>) to authorize.`,
+          `No OAuth refresh token found for '${this.config.alias}'. ${signInHint(this.config.alias)}`,
           503
         );
       }
@@ -154,7 +169,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
       if (current.accountHint?.toLowerCase() !== this.config.email.toLowerCase()) {
         throw new AppError(
           'CREDENTIAL_ACCOUNT_MISMATCH',
-          `The stored authorization for '${this.config.alias}' belongs to a different mailbox. Run scripts/hotmail-oauth.mjs --email <address> (npm package: meyay-email-mcp hotmail-oauth --email <address>) to authorize.`,
+          `The stored authorization for '${this.config.alias}' belongs to a different mailbox. ${signInHint(this.config.alias)}`,
           503
         );
       }
@@ -175,11 +190,16 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
 
       const payload = (await res.json()) as OAuthTokenResponse;
       if (!res.ok || !payload.access_token) {
-        throw new AppError(
+        const refused = isRefused(payload.error);
+        const hint = refused ? ` ${signInHint(this.config.alias)}` : '';
+        const error = new AppError(
           'OAUTH_REFRESH_FAILED',
-          `OAuth token refresh failed for '${this.config.alias}': ${payload.error ?? res.status} ${payload.error_description ?? ''}`.trim(),
+          `OAuth token refresh failed for '${this.config.alias}': ${payload.error ?? res.status} ${payload.error_description ?? ''}`.trim() + hint,
           502
         );
+        // Kept, so that the web console can tell which accounts need a person
+        const next = refused && !current.refusedAt ? { ...current, refusedAt: new Date().toISOString() } : undefined;
+        return { next, result: error };
       }
 
       const expiresInSec = payload.expires_in ?? 3600;
@@ -189,10 +209,11 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
       };
 
       // Persist rotated refresh token atomically when Microsoft issues a new one
-      if (payload.refresh_token && payload.refresh_token !== current.refreshToken) {
+      const refreshToken = payload.refresh_token ?? current.refreshToken;
+      if (refreshToken !== current.refreshToken || current.refusedAt) {
         return {
           next: {
-            refreshToken: payload.refresh_token,
+            refreshToken,
             updatedAt: new Date().toISOString(),
             accountHint: current.accountHint,
           },
@@ -202,5 +223,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
 
       return { result: payload.access_token };
     });
+    if (result instanceof AppError) throw result;
+    return result;
   }
 }

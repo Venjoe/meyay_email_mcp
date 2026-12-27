@@ -497,6 +497,14 @@ export class AdminStore {
     };
   }
 
+  /** Whether the login still counts: it ends by logging out, by a new password, or with time. */
+  hasSession(tokenSha256: string): boolean {
+    const row = this.db.prepare('SELECT expires_at FROM admin_sessions WHERE token_sha256 = ?').get(tokenSha256) as
+      | { expires_at: string }
+      | undefined;
+    return row !== undefined && Date.parse(row.expires_at) > Date.now();
+  }
+
   deleteSessionByHash(tokenSha256: string): void {
     this.db.prepare('DELETE FROM admin_sessions WHERE token_sha256 = ?').run(tokenSha256);
   }

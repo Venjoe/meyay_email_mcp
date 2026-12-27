@@ -17,7 +17,7 @@ Status: early development, not released yet.
 - **Per-client Bearer Token RBAC + Web/CLI Admin Console**:
   - Live SQLite-backed API key management (**instant hot-reload**, no restart needed).
   - Tokens stored only as **SHA-256 hashes**, plus optional **expiration**, **enable/disable toggle**, **one-click rotate**, **IP allowlist** (`100.64.*`), **per-key rate limits**, and **usage stats**.
-  - **Web Console (`/admin`)**: username/password login (**no default password**; created through the local CLI), CSRF protection, brute-force lockout, mailbox accounts, role presets, audit log viewer, and **Bind IP / Port** configuration.
+  - **Web Console (`/admin`)**: username/password login (**no default password**; created through the local CLI), CSRF protection, brute-force lockout, adding and signing in to mailboxes, role presets, audit log viewer, and **Bind IP / Port** configuration.
   - **Local CLI (`npm run admin -- ...`)**: passwordless management for SSH, automation, and emergency password resets.
 - **Strict draft-then-send separation**:
   - **No direct send tool (`send_message`) exists anywhere in the server.**
@@ -66,18 +66,16 @@ docker run --rm node:24-bookworm-slim node -p "crypto.randomBytes(32).toString('
 docker compose up -d --build
 curl http://127.0.0.1:3840/health
 
-# 5. Add your mailboxes, for example Hotmail. The answer says how to store the sign-in
-docker compose exec meyay-email-mcp meyay-email-mcp account add hotmail --provider graph_delegated_oauth --email you@hotmail.com --client-id "..."
-
-# 6. Create the Web Admin password, then open http://127.0.0.1:3840/admin
+# 5. Create the Web Admin password, then open http://127.0.0.1:3840/admin
 docker compose exec meyay-email-mcp node dist/cli/admin.js password set
-#
-#    Or manage API keys & permissions directly via passwordless CLI:
+
+# 6. Add your mailboxes there and sign in to them, under 邮箱账户. The CLI does the same:
+docker compose exec meyay-email-mcp meyay-email-mcp account add hotmail --provider graph_delegated_oauth --email you@hotmail.com --client-id "..."
+docker compose exec meyay-email-mcp meyay-email-mcp account sign-in hotmail
+
+# 7. Create API keys in the console, or with the passwordless CLI API keys & permissions directly via passwordless CLI:
 docker compose exec meyay-email-mcp node dist/cli/admin.js key add triage-bot --preset triage-bot --accounts work,hotmail
 docker compose exec meyay-email-mcp node dist/cli/admin.js key list
-
-# 7. Authorize Hotmail (device code flow, stores encrypted refresh token)
-docker compose exec -e HOTMAIL_CLIENT_ID="..." meyay-email-mcp node scripts/hotmail-oauth.mjs --email you@hotmail.com
 ```
 
 ### Without Docker (Windows, macOS, Linux)
@@ -99,17 +97,17 @@ These commands work in PowerShell too; if it says that running scripts is disabl
 | macOS | `~/Library/Application Support/meyay-email-mcp` |
 | Linux | `~/.local/share/meyay-email-mcp` (or under `$XDG_DATA_HOME`) |
 
-Then add a mailbox and start the server. The answer to `account add` says how to store the sign-in; `meyay-email-mcp help` lists the settings of each type:
+Then create the Web Admin password and start the server. Add your mailboxes at <http://127.0.0.1:3840/admin> under **邮箱账户**, or with the CLI as here; `meyay-email-mcp help` lists the settings of each type:
 
 ```bash
 meyay-email-mcp account add yahoo --provider imap_password --email you@yahoo.com --imap-host imap.mail.yahoo.com --smtp-host smtp.mail.yahoo.com
-meyay-email-mcp imap-password --account yahoo
+meyay-email-mcp account sign-in yahoo
 meyay-email-mcp account test yahoo
 meyay-email-mcp password set
 meyay-email-mcp start
 ```
 
-`meyay-email-mcp help` lists all commands. Where the guides call a sign-in script, such as `node scripts/hotmail-oauth.mjs`, the package has a command of the same name: `meyay-email-mcp hotmail-oauth`. Leave out `docker compose exec` and what belongs to it. For Hotmail, first add a line `HOTMAIL_CLIENT_ID=<client ID of your Entra app>` to the `.env` that `init` created. To restart the server, stop `meyay-email-mcp start` and run it again.
+`meyay-email-mcp help` lists all commands. Where the guides use `docker compose exec`, leave it out with what belongs to it. To restart the server, stop `meyay-email-mcp start` and run it again.
 
 #### Let a client on this computer start the server (stdio)
 
@@ -122,9 +120,9 @@ meyay-email-mcp key snippet desktop --stdio
 
 Add the printed `email` entry under `mcpServers` in the client's configuration, for Claude Desktop in `claude_desktop_config.json` (**Settings → Developer → Edit Config**), and restart the client. More in [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md#8-connect-ai-agents--bots).
 
-To run from the source folder instead, use `npm ci` and `npm run build` once, then `npm run admin -- <command>` for the CLI, `npm start` for the server, and `node scripts/<name>.mjs` for the sign-in scripts.
+To run from the source folder instead, use `npm ci` and `npm run build` once, then `npm run admin -- <command>` for the CLI, `npm start` for the server, and `node scripts/m365-account.mjs` for certificates.
 
-The server, the CLI and the scripts find this folder from anywhere. If the current folder already holds a deployment (`data/email-mcp.db`, `config/accounts.json` of an earlier version, or a `.env` of this server), they use that one instead. To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
+The server and the CLI find this folder from anywhere. If the current folder already holds a deployment (`data/email-mcp.db`, `config/accounts.json` of an earlier version, or a `.env` of this server), they use that one instead. To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
 
 The folder holds the keys to your mailboxes. The server warns at startup (`files_readable_by_others`) if other users of the computer can read it, which on Windows is common outside your user folder, for example on a second drive. Rights given to single accounts through access lists are not detected.
 

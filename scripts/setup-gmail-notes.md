@@ -21,24 +21,19 @@ Personal mode only lets the account that created the project sign in, which is w
 docker compose exec meyay-email-mcp meyay-email-mcp account add gmail --provider gmail_oauth --email you@gmail.com
 ```
 
-With the npm package: `meyay-email-mcp account add …`. If you choose another alias, use it for `--credential-key` in step 3 too.
+With the npm package: `meyay-email-mcp account add …`. The Web console does the same with **+ 添加账户**.
 
 ## 3. Sign in
 
-Google does not offer device codes for Gmail, so sign in on a computer with a browser and Node.js. The credentials go straight through SSH into the server's encrypted store:
+In the Web console, choose **登录** next to the account, select the JSON file and open Google's page. If the console runs on the computer in front of you, it notices the end by itself. Otherwise the browser finally tries to open an address that starts with `http://127.0.0.1` and fails. This is expected: copy the whole address from the address bar into the console.
+
+Without the console, the CLI asks for the contents of the JSON file, shows Google's address, which you can open on any computer, and asks for the address at the end:
 
 ```bash
-node scripts/gmail-oauth.mjs login --client ~/Downloads/client_secret_XXXX.json --email you@gmail.com \
-  | ssh <server> 'cd <deployment> && docker compose exec -T meyay-email-mcp node scripts/gmail-oauth.mjs store --credential-key gmail --email you@gmail.com'
+docker compose exec meyay-email-mcp meyay-email-mcp account sign-in gmail
 ```
 
-With the npm package on a single computer with a browser, use its command instead:
-
-```bash
-meyay-email-mcp gmail-oauth login --client client_secret_XXXX.json --email you@gmail.com | meyay-email-mcp gmail-oauth store --credential-key gmail --email you@gmail.com
-```
-
-If the server is another computer, install the package on both and put the second command behind SSH: `… | ssh <server> 'meyay-email-mcp gmail-oauth store --credential-key gmail --email you@gmail.com'`.
+With the npm package, `meyay-email-mcp account sign-in gmail --client client_secret_XXXX.json` reads the file. When you sign in again later, the file is not needed.
 
 Nothing is saved if you sign in with a different account or do not grant the Gmail permission. Check the result; no restart is needed:
 

@@ -30,6 +30,7 @@ export function renderAdminUiHtml(): string {
       line-height: 1.5;
     }
     .hidden { display: none !important; }
+    a { color: #8fb8ff; }
     .container { max-width: 1180px; margin: 0 auto; padding: 24px 20px 60px; }
     .card {
       background: var(--panel);
@@ -52,7 +53,7 @@ export function renderAdminUiHtml(): string {
     h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
     p { margin: 6px 0 12px; color: var(--muted); font-size: 14px; }
     label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; font-weight: 500; }
-    input[type="text"], input[type="password"], input[type="number"], input[type="datetime-local"], textarea, select {
+    input[type="text"], input[type="password"], input[type="number"], input[type="datetime-local"], input[type="file"], textarea, select {
       width: 100%;
       padding: 9px 11px;
       background: var(--panel-2);
@@ -79,6 +80,7 @@ export function renderAdminUiHtml(): string {
       font-weight: 550;
       cursor: pointer;
       white-space: nowrap;
+      text-decoration: none;
     }
     .btn:hover { border-color: var(--accent); }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -257,6 +259,8 @@ export function renderAdminUiHtml(): string {
 
     <div id="globalAlert" class="alert hidden"></div>
 
+    <div id="expiredAlert" class="alert alert-warn hidden"></div>
+
     <div class="stats">
       <div class="stat"><div class="muted">API Keys 总数</div><div class="stat-num" id="statTotal">0</div></div>
       <div class="stat"><div class="muted">启用中</div><div class="stat-num" id="statEnabled" style="color:var(--ok);">0</div></div>
@@ -395,6 +399,7 @@ systemctl restart meyay-email-mcp</pre>
       <p>用 npm 安装时，把 <code>npm run admin --</code> 换成 <code>meyay-email-mcp</code>。</p>
       <pre>npm run admin -- account list
 npm run admin -- account add yahoo --provider imap_password --email you@yahoo.com --imap-host imap.mail.yahoo.com --smtp-host smtp.mail.yahoo.com
+npm run admin -- account sign-in yahoo
 npm run admin -- account test yahoo
 npm run admin -- account remove yahoo --yes
 npm run admin -- key list
@@ -487,29 +492,44 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
             <select id="afProvider"></select>
           </div>
         </div>
+        <div id="afPresetWrap" class="field">
+          <label for="afPreset">邮箱服务商</label>
+          <select id="afPreset"></select>
+          <div id="afPresetNote" class="muted" style="margin-top:6px;"></div>
+        </div>
         <div id="afFields" class="row" style="align-items:flex-end;"></div>
+        <div id="afPasswordWrap" class="field">
+          <label for="afPassword">应用专用密码（不是平时的登录密码）</label>
+          <input id="afPassword" type="password" autocomplete="new-password">
+          <div class="muted" style="margin-top:6px;">保存前会用它登录上面的两个服务器，都成功才添加账户。密码加密保存，之后不再显示。</div>
+          <div class="alert alert-warn insecure-note hidden" style="margin-top:8px;">这一页没有使用 HTTPS，密码会以明文经过网络。只在本机、Tailscale 或可信的内网里继续。</div>
+        </div>
         <div class="field">
           <label class="check-item" style="display:inline-flex;"><input id="afAutoCc" type="checkbox"><span>发信时自动抄送给自己</span></label>
         </div>
         <div id="afServerNote" class="muted hidden">修改 IMAP 或 SMTP 服务器后，已保存的应用专用密码会被删除，需要重新保存。</div>
         <div class="row" style="justify-content:flex-end;margin-top:16px;">
           <button class="btn" type="button" id="cancelAccountModalBtn">取消</button>
-          <button class="btn btn-primary" type="submit">保存</button>
+          <button class="btn btn-primary" type="submit" id="saveAccountBtn">保存</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- Sign-in Instructions Modal -->
+  <!-- Sign-in Modal -->
   <div id="signInModal" class="modal-bg hidden">
     <div class="modal">
       <div class="modal-head">
-        <h2 id="signInTitle" style="margin:0;">保存登录凭据</h2>
+        <h2 id="signInTitle" style="margin:0;">登录</h2>
         <button class="btn btn-sm" id="closeSignInModalBtn">关闭</button>
       </div>
-      <p>登录凭据需要在服务器的终端里保存，网页不接收密码。请按下面的说明运行命令：</p>
-      <pre id="signInOut"></pre>
-      <p>用 npm 安装时，在命令前加 <code>meyay-email-mcp</code>；用 Docker 时加 <code>docker compose exec meyay-email-mcp meyay-email-mcp</code>。Microsoft 365 和 Gmail 有个别步骤在别的电脑上运行，以说明文件为准。完成后回到这里点「测试」。</p>
+      <div id="signInAlert" class="alert hidden"></div>
+      <div id="signInBody"></div>
+      <details style="margin-top:16px;">
+        <summary class="muted">改用命令行</summary>
+        <pre id="signInOut"></pre>
+        <p>用 npm 安装时，在命令前加 <code>meyay-email-mcp</code>；用 Docker 时加 <code>docker compose exec meyay-email-mcp meyay-email-mcp</code>。</p>
+      </details>
     </div>
   </div>
 
@@ -575,6 +595,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     editingClientId: null,
     accounts: [],
     editingAccount: null,
+    signIn: null,
     network: { bindIp: '127.0.0.1', port: 3840, listenHost: '0.0.0.0' },
   };
 
@@ -745,13 +766,49 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     gmail_oauth: [],
     graph_delegated_oauth: [['clientId', '应用程序（客户端）ID', '', true]],
     graph_app_cert: [
-      ['tenantId', '租户 ID（可稍后由命令填写）', '', false],
-      ['clientId', '应用程序（客户端）ID（可稍后由命令填写）', '', false],
+      ['tenantId', '租户 ID（可在登记证书后填写）', '', false],
+      ['clientId', '应用程序（客户端）ID（可在登记证书后填写）', '', false],
     ],
   };
+  // [name, mail domains, IMAP server, SMTP server, SMTP port, where to get the password]
+  const PRESETS = [
+    ['Yahoo', ['yahoo.com', 'ymail.com', 'rocketmail.com'], 'imap.mail.yahoo.com', 'smtp.mail.yahoo.com', 465, '在 Yahoo 的「账户安全」页面生成应用密码。'],
+    ['iCloud', ['icloud.com', 'me.com', 'mac.com'], 'imap.mail.me.com', 'smtp.mail.me.com', 587, '在 account.apple.com 的「登录与安全」里生成 App 专用密码。'],
+    ['QQ 邮箱', ['qq.com', 'foxmail.com'], 'imap.qq.com', 'smtp.qq.com', 465, '先在 QQ 邮箱的设置里开启 IMAP 服务，再用它给出的授权码。如果服务器不支持移动邮件，暂时不能添加。'],
+    ['163 邮箱', ['163.com'], 'imap.163.com', 'smtp.163.com', 465, '先在 163 邮箱的设置里开启 IMAP 服务，再用它给出的授权密码。163 的服务器没有声明支持移动邮件，目前很可能无法添加。'],
+    ['Forward Email', [], 'imap.forwardemail.net', 'smtp.forwardemail.net', 465, '在 Forward Email 的 Aliases 页面为这个地址生成密码。'],
+    ['Fastmail', ['fastmail.com', 'fastmail.fm'], 'imap.fastmail.com', 'smtp.fastmail.com', 465, '在 Fastmail 的「Privacy & Security」里生成应用密码。'],
+    ['AOL', ['aol.com'], 'imap.aol.com', 'smtp.aol.com', 465, '在 AOL 的「账户安全」页面生成应用密码。'],
+  ];
   const NUMBER_FIELDS = ['dailySendLimit', 'imapPort', 'smtpPort'];
 
+  /** A certificate cannot be renewed at the last minute: it has to be registered first. */
+  function endsSoon(signIn) {
+    return signIn.ok && signIn.expiresAt && Date.parse(signIn.expiresAt) < Date.now() + 30 * 86400000;
+  }
+
+  function signInBadge(signIn) {
+    const day = signIn.expiresAt ? signIn.expiresAt.slice(0, 10) : '';
+    if (signIn.expired) return '<span class="badge badge-danger" title="' + esc(signIn.detail) + '">已失效</span>';
+    if (!signIn.ok) return '<span class="badge badge-warn" title="' + esc(signIn.detail) + '">未登录</span>';
+    if (endsSoon(signIn)) return '<span class="badge badge-warn">证书 ' + esc(day) + ' 到期</span>';
+    return '<span class="badge badge-ok">已保存</span>' + (day ? '<br><span class="muted">证书 ' + esc(day) + ' 到期</span>' : '');
+  }
+
+  function renderExpired() {
+    const names = (test) => state.accounts.filter((a) => a.account.enabled && test(a.signIn)).map((a) => a.account.alias).join('、');
+    const expired = names((signIn) => signIn.expired);
+    const ending = names(endsSoon);
+    $('expiredAlert').textContent = [
+      expired && '这些账户的登录已失效，邮件暂时读不了也发不了：' + expired + '。请到「邮箱账户」点「重新登录」。',
+      ending && '这些账户的证书快到期了：' + ending + '。请到「邮箱账户」点「登录」换新证书。',
+    ].filter(Boolean).join(' ');
+    if (expired || ending) show($('expiredAlert'));
+    else hide($('expiredAlert'));
+  }
+
   function renderAccounts() {
+    renderExpired();
     const tbody = $('accountsTbody');
     if (state.accounts.length === 0) {
       tbody.innerHTML = '<tr><td colspan="7" class="muted">还没有账户，点击右上角「+ 添加账户」。</td></tr>';
@@ -765,12 +822,12 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
         '<td>' + esc(a.email) + '</td>' +
         '<td class="muted">' + esc(PROVIDERS[a.provider] || a.provider) + '</td>' +
         '<td>' + (a.enabled ? '<span class="badge badge-ok">启用中</span>' : '<span class="badge badge-danger">已停用</span>') + '</td>' +
-        '<td>' + (signIn.ok ? '<span class="badge badge-ok">已保存</span>' : '<span class="badge badge-warn" title="' + esc(signIn.detail) + '">未保存</span>') + '</td>' +
+        '<td>' + signInBadge(signIn) + '</td>' +
         '<td class="muted">' + esc(a.dailySendLimit) + '</td>' +
         '<td><div class="row" style="gap:5px;">' +
           button('test', '测试') +
           button('edit', '编辑') +
-          button('signin', '登录凭据') +
+          button('signin', signIn.expired ? '重新登录' : '登录', signIn.ok ? '' : 'btn-warn') +
           button('toggle', a.enabled ? '停用' : '启用') +
           button('del', '删除', 'btn-danger') +
         '</div></td>' +
@@ -797,6 +854,27 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     ).join('');
     if (account && provider === 'imap_password') show($('afServerNote'));
     else hide($('afServerNote'));
+    const isNewImap = !account && provider === 'imap_password';
+    $('afPassword').required = isNewImap;
+    for (const id of ['afPresetWrap', 'afPasswordWrap']) {
+      if (isNewImap) show($(id));
+      else hide($(id));
+    }
+  }
+
+  function applyPreset() {
+    const preset = PRESETS[$('afPreset').value];
+    $('afPresetNote').textContent = preset ? preset[5] : '';
+    if (!preset) return;
+    $('af-imapHost').value = preset[2];
+    $('af-imapPort').value = 993;
+    $('af-smtpHost').value = preset[3];
+    $('af-smtpPort').value = preset[4];
+  }
+
+  function closeAccountModal() {
+    $('afPassword').value = '';
+    hide($('accountModal'));
   }
 
   function openAccountModal(entry = null) {
@@ -810,14 +888,222 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     $('afProvider').disabled = Boolean(entry);
     $('afAutoCc').checked = entry ? entry.account.autoCcSelf : true;
     $('afFields').innerHTML = '';
+    $('afPassword').value = '';
+    $('afPreset').innerHTML = '<option value="">其他（手动填写服务器）</option>' + PRESETS.map((preset, i) => '<option value="' + i + '">' + esc(preset[0]) + '</option>').join('');
     renderAccountFields();
+    applyPreset();
     show($('accountModal'));
   }
 
-  function openSignInModal(alias, step) {
-    $('signInTitle').textContent = '保存登录凭据：' + alias;
-    $('signInOut').textContent = step;
+  // ---- Signing in to a mailbox ----
+
+  const ERROR_TEXT = {
+    MAIL_AUTH_FAILED: '邮件服务器拒绝了这个密码。请确认用的是应用专用密码（或授权码），并且已开启 IMAP。',
+    UNSUPPORTED_MAIL_SERVER: '密码正确，但这个服务器不支持移动邮件（MOVE 和 UIDPLUS），目前还不能使用。',
+    WRONG_MAILBOX: '登录的不是这个账户填写的邮箱，没有保存。',
+    SIGN_IN_EXPIRED: '登录已超时，没有保存。请重新开始。',
+    SIGN_IN_UNREACHABLE: '连不上登录服务，没有保存。请检查服务器的网络。',
+    INVALID_GOOGLE_CLIENT: '这不是可用的 OAuth 客户端文件。请从 Google Cloud 下载「桌面应用」类型的 client_secret JSON 文件。',
+    MISSING_GOOGLE_CLIENT: '这个账户还没有保存 OAuth 客户端，请先提供 JSON 文件。',
+    INVALID_GOOGLE_ANSWER: '这不是本次登录的地址。请复制浏览器地址栏里的完整地址，要包含 code= 和 state=。',
+    GMAIL_NOT_GRANTED: '没有授予 Gmail 权限，没有保存。请重新开始，并在 Google 的页面上勾选 Gmail 权限。',
+    CERTIFICATE_CHANGED: '刚才又生成了新的证书，没有做任何改动。请关闭后重新打开，登记现在显示的证书。',
+    CERTIFICATE_REFUSED: '用这个证书打不开邮箱，没有做任何改动。刚登记的证书和权限可能要等几分钟才生效。',
+    INVALID_ID: '租户 ID 或客户端 ID 的格式不对。',
+    TOO_MANY_SIGN_INS: '尝试太频繁，请一分钟后再试。',
+    MISSING_MASTER_KEY: '服务器没有设置 CREDENTIALS_MASTER_KEY，不能保存登录凭据。',
+  };
+
+  function errorText(err) {
+    const text = ERROR_TEXT[err.code];
+    return text ? text + '（' + err.message + '）' : err.message;
+  }
+
+  function signInAlert(message, type) {
+    const el = $('signInAlert');
+    el.className = 'alert alert-' + type;
+    el.textContent = message;
+    if (!message) hide(el);
+  }
+
+  function insecureNote() {
+    return window.isSecureContext ? '' : '<div class="alert alert-warn">这一页没有使用 HTTPS，填写的内容会以明文经过网络。只在本机、Tailscale 或可信的内网里继续。</div>';
+  }
+
+  function openSignInModal(entry) {
+    closeSignInModal();
+    const { alias, email, provider } = entry.account;
+    state.signIn = { entry, path: '/accounts/' + encodeURIComponent(alias) };
+    $('signInTitle').textContent = '登录：' + alias + '（' + email + '）';
+    $('signInOut').textContent = entry.signInStep;
+    signInAlert('', 'ok');
+    ({ imap_password: showPassword, graph_delegated_oauth: showMicrosoft, gmail_oauth: showGoogle, graph_app_cert: showCertificate })[provider](entry);
     show($('signInModal'));
+  }
+
+  function closeSignInModal() {
+    const current = state.signIn;
+    state.signIn = null;
+    // Also removes what was typed
+    $('signInBody').innerHTML = '';
+    hide($('signInModal'));
+    if (current && current.id) api(current.path + '/sign-in/' + current.id, { method: 'DELETE' }).catch(() => {});
+  }
+
+  /** Runs a step of the sign-in with its button disabled. What comes back after the dialog was closed is dropped. */
+  async function signInStep(button, task) {
+    const current = state.signIn;
+    button.disabled = true;
+    signInAlert('', 'ok');
+    try {
+      await task(current);
+    } catch (err) {
+      if (state.signIn !== current) return;
+      if (err.code === 'ACCOUNT_CHANGED' || err.code === 'ACCOUNT_NOT_FOUND') {
+        closeSignInModal();
+        flash(err.message, 'err');
+        loadAll().catch(() => {});
+        return;
+      }
+      signInAlert(errorText(err), 'err');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function signedIn(current) {
+    if (state.signIn !== current) return;
+    current.id = null;
+    closeSignInModal();
+    flash(current.entry.account.alias + '：登录成功，已加密保存。');
+    await loadAll();
+  }
+
+  /** Asks how the sign-in on the other page is going, until it has ended or the dialog is closed. */
+  async function waitForSignIn(current, id, restart) {
+    current.id = id;
+    while (state.signIn === current && current.id === id) {
+      const res = await api(current.path + '/sign-in/' + id).catch((err) => (err.status ? { status: 'failed', code: err.code, message: err.message } : { status: 'waiting' }));
+      if (state.signIn !== current || current.id !== id) return;
+      if (res.status === 'done') return signedIn(current);
+      if (res.status === 'failed') {
+        current.id = null;
+        restart();
+        signInAlert(errorText(res), 'err');
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    }
+  }
+
+  function showPassword({ account: a, version }) {
+    $('signInBody').innerHTML =
+      '<p>密码会发给 <code>' + esc(a.imapHost) + '</code> 和 <code>' + esc(a.smtpHost) + '</code> 验证，都登录成功才加密保存。如果这不是你的邮箱服务商的服务器，请不要填写。</p>' + insecureNote() +
+      '<form id="siForm"><div class="field"><label for="siPassword">应用专用密码（不是平时的登录密码）</label><input id="siPassword" type="password" autocomplete="new-password" required></div>' +
+      '<button class="btn btn-primary" id="siGo">验证并保存</button></form>';
+    $('siForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      signInStep($('siGo'), async (current) => {
+        await api(current.path + '/password', { method: 'POST', body: JSON.stringify({ version, password: $('siPassword').value }) });
+        await signedIn(current);
+      });
+    });
+  }
+
+  function showMicrosoft(entry) {
+    $('signInBody').innerHTML =
+      '<p>会得到一个代码。在任意一台设备的浏览器里打开微软的页面，输入代码，并用 <strong>' + esc(entry.account.email) + '</strong> 登录。登录了别的邮箱不会保存。</p>' +
+      '<button class="btn btn-primary" id="siGo">获取代码</button><div id="siCode"></div>';
+    $('siGo').addEventListener('click', () => signInStep($('siGo'), async (current) => {
+      const res = await api(current.path + '/microsoft', { method: 'POST', body: JSON.stringify({ version: entry.version }) });
+      if (state.signIn !== current) return;
+      hide($('siGo'));
+      $('siCode').innerHTML =
+        '<div class="field"><label>1. 复制代码</label><div class="row"><pre id="siUserCode" style="margin:0;font-size:20px;">' + esc(res.userCode) + '</pre><button class="btn" id="siCopy">复制</button></div></div>' +
+        '<div class="field"><label>2. 打开这个页面并输入代码</label><a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="' + esc(res.verificationUri) + '">' + esc(res.verificationUri) + '</a></div>' +
+        '<p>正在等待登录，完成后这里会自动更新。代码在 ' + esc(new Date(res.expiresAt).toLocaleTimeString()) + ' 之前有效。</p>';
+      $('siCopy').addEventListener('click', (e) => copyFrom('siUserCode', e.currentTarget));
+      waitForSignIn(current, res.id, () => showMicrosoft(entry));
+    }));
+  }
+
+  function showGoogle(entry) {
+    const hasClient = entry.signIn.ok || entry.signIn.expired;
+    $('signInBody').innerHTML =
+      '<p>需要你自己的 Google OAuth 客户端：在 <a target="_blank" rel="noopener noreferrer" href="https://console.cloud.google.com/auth/overview/personal">Google Cloud</a> 用这个 Gmail 账号创建「桌面应用」客户端，启用 Gmail API，再下载 JSON 文件。详细步骤见 <code>scripts/setup-gmail-notes.md</code>。</p>' + insecureNote() +
+      '<div class="field"><label for="siFile">1. 选择 client_secret_….json 文件' + (hasClient ? '（不选则继续用上次保存的客户端）' : '') + '</label><input id="siFile" type="file" accept=".json,application/json"></div>' +
+      '<div class="field"><label for="siJson">或者粘贴文件内容</label><textarea id="siJson" rows="3" spellcheck="false" autocomplete="off"></textarea></div>' +
+      '<button class="btn btn-primary" id="siGo">下一步</button><div id="siGoogle"></div>';
+    $('siFile').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      const text = file ? await file.text() : '';
+      if ($('siJson')) $('siJson').value = text;
+    });
+    $('siGo').addEventListener('click', () => signInStep($('siGo'), async (current) => {
+      const res = await api(current.path + '/google', { method: 'POST', body: JSON.stringify({ version: entry.version, clientJson: $('siJson').value }) });
+      if (state.signIn !== current) return;
+      $('siJson').value = '';
+      $('siGoogle').innerHTML =
+        '<div class="field" style="margin-top:16px;"><label>2. 打开 Google 的页面，用 ' + esc(entry.account.email) + ' 登录并勾选 Gmail 权限</label><a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="' + esc(res.url) + '">打开 Google 登录</a></div>' +
+        '<p>' + (res.automatic
+          ? '完成后这里会自动更新。如果没有更新，请把 Google 最后跳转到的地址粘贴到下面。'
+          : '最后浏览器会打开一个以 <code>' + esc(res.redirectUri) + '</code> 开头的地址，并提示无法访问。这是正常的：请复制地址栏里的完整地址，粘贴到下面。') + '</p>' +
+        '<div class="field"><label for="siAddress">3. ' + (res.automatic ? '（仅在需要时）' : '') + '粘贴地址</label><input id="siAddress" type="text" autocomplete="off" spellcheck="false"></div>' +
+        '<button class="btn" id="siFinish">完成登录</button>';
+      $('siFinish').addEventListener('click', () => signInStep($('siFinish'), async (now) => {
+        // The result arrives through waitForSignIn
+        await api(now.path + '/google/' + res.id, { method: 'POST', body: JSON.stringify({ address: $('siAddress').value }) });
+      }));
+      waitForSignIn(current, res.id, () => showGoogle(entry));
+    }));
+  }
+
+  function showCertificate(entry) {
+    const a = entry.account;
+    $('signInBody').innerHTML = '<p>证书由服务器生成，私钥加密保存在服务器上，不会显示。</p><button class="btn btn-primary" id="siGo">显示证书</button><div id="siCert"></div>';
+    const load = (renew) => signInStep($('siGo'), async (current) => {
+      const res = await api(current.path + '/certificate', { method: 'POST', body: JSON.stringify({ version: entry.version, renew }) });
+      if (state.signIn !== current) return;
+      // Older accounts get a place for the key at this moment, which counts as a change
+      entry.version = res.version;
+      hide($('siGo'));
+      const day = esc(res.expiresAt.slice(0, 10));
+      const isRunning = res.inUse && a.enabled;
+      $('siCert').innerHTML =
+        '<p>指纹 <code>' + esc(res.thumbprint) + '</code>，有效期到 ' + day + '。</p>' +
+        '<pre id="siPem" style="max-height:180px;overflow:auto;">' + esc(res.certificate) + '</pre>' +
+        '<div class="row" style="margin-bottom:14px;"><button class="btn" id="siCopy">复制</button><button class="btn" id="siSave">下载 .crt 文件</button></div>' +
+        (isRunning
+          ? '<p>账户正在使用这个证书。换新证书时，旧证书会一直用到新证书启用为止。</p><button class="btn btn-warn" id="siRenew">生成新证书</button>'
+          : '<p>请租户管理员把这个证书登记到 Entra 应用，并限制应用只能访问这个邮箱。步骤和脚本见 <code>scripts/setup-m365-app-notes.md</code>。登记后在这里填写两个 ID：</p>' +
+            '<form id="siForm"><div class="row">' +
+            '<div class="col field"><label for="siTenant">租户 ID</label><input id="siTenant" type="text" required value="' + esc(accountValue(a, 'tenantId')) + '"></div>' +
+            '<div class="col field"><label for="siClient">应用程序（客户端）ID</label><input id="siClient" type="text" required value="' + esc(accountValue(a, 'clientId')) + '"></div>' +
+            '</div><button class="btn btn-primary" id="siEnable">验证并启用</button></form>');
+      $('siCopy').addEventListener('click', (e) => copyFrom('siPem', e.currentTarget));
+      $('siSave').addEventListener('click', () => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([res.certificate], { type: 'application/x-x509-ca-cert' }));
+        link.download = 'meyay-email-mcp-' + a.alias + '.crt';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      });
+      if (isRunning) {
+        $('siRenew').addEventListener('click', () => load(true));
+        return;
+      }
+      $('siForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        signInStep($('siEnable'), async (now) => {
+          await api(now.path + '/certificate/enable', {
+            method: 'POST',
+            body: JSON.stringify({ version: entry.version, tenantId: $('siTenant').value, clientId: $('siClient').value, thumbprint: res.thumbprint }),
+          });
+          await signedIn(now);
+        });
+      });
+    });
+    $('siGo').addEventListener('click', () => load(false));
   }
 
   function renderNetwork() {
@@ -1013,10 +1299,24 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
   $('refreshKeysBtn').addEventListener('click', () => loadAll().catch((e) => flash(e.message, 'err')));
   $('refreshAccountsBtn').addEventListener('click', () => loadAll().catch((e) => flash(e.message, 'err')));
   $('newAccountBtn').addEventListener('click', () => openAccountModal());
-  $('closeAccountModalBtn').addEventListener('click', () => hide($('accountModal')));
-  $('cancelAccountModalBtn').addEventListener('click', () => hide($('accountModal')));
-  $('closeSignInModalBtn').addEventListener('click', () => hide($('signInModal')));
-  $('afProvider').addEventListener('change', renderAccountFields);
+  $('closeAccountModalBtn').addEventListener('click', closeAccountModal);
+  $('cancelAccountModalBtn').addEventListener('click', closeAccountModal);
+  $('closeSignInModalBtn').addEventListener('click', closeSignInModal);
+  $('afPreset').addEventListener('change', applyPreset);
+  $('afFields').addEventListener('change', (e) => {
+    // Fills in the servers of a known address, unless some were typed
+    if (e.target.id !== 'af-email' || state.editingAccount || $('afProvider').value !== 'imap_password') return;
+    if ($('af-imapHost').value || $('af-smtpHost').value) return;
+    const index = PRESETS.findIndex((preset) => preset[1].includes(e.target.value.trim().toLowerCase().split('@')[1]));
+    if (index === -1) return;
+    $('afPreset').value = index;
+    applyPreset();
+  });
+  if (!window.isSecureContext) document.querySelectorAll('.insecure-note').forEach(show);
+  $('afProvider').addEventListener('change', () => {
+    renderAccountFields();
+    if ($('afProvider').value === 'imap_password') applyPreset();
+  });
 
   $('accountForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1035,27 +1335,35 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     if (!account || account.autoCcSelf !== autoCcSelf) settings.autoCcSelf = autoCcSelf;
     try {
       if (account && Object.keys(settings).length === 0) {
-        hide($('accountModal'));
+        closeAccountModal();
         return;
       }
       const alias = account ? account.alias : $('afAlias').value.trim();
+      const provider = $('afProvider').value;
+      const password = provider === 'imap_password' ? $('afPassword').value : undefined;
+      $('saveAccountBtn').disabled = true;
+      $('saveAccountBtn').textContent = password && !account ? '正在验证…' : '保存中…';
       const res = account
         ? await api('/accounts/' + encodeURIComponent(alias), { method: 'PATCH', body: JSON.stringify({ version: entry.version, settings }) })
-        : await api('/accounts', { method: 'POST', body: JSON.stringify({ alias, provider: $('afProvider').value, settings }) });
-      hide($('accountModal'));
+        : await api('/accounts', { method: 'POST', body: JSON.stringify({ alias, provider, settings, password }) });
+      closeAccountModal();
       await loadAll();
-      if (!account || res.passwordDeleted) openSignInModal(alias, res.signInStep);
+      const saved = state.accounts.find((a) => a.account.alias === alias);
+      if (saved && (account ? res.passwordDeleted : provider !== 'imap_password')) openSignInModal(saved);
       flash(account ? '账户已更新并立即生效。' : '已添加账户：' + alias);
     } catch (err) {
       if (err.code === 'ACCOUNT_CHANGED' || err.code === 'ACCOUNT_NOT_FOUND') {
         // Saving again would only repeat this: start from what the account is now
-        hide($('accountModal'));
+        closeAccountModal();
         flash(err.message, 'err');
         loadAll().catch(() => {});
         return;
       }
-      $('accountModalAlert').textContent = err.message;
+      $('accountModalAlert').textContent = errorText(err);
       show($('accountModalAlert'));
+    } finally {
+      $('saveAccountBtn').disabled = false;
+      $('saveAccountBtn').textContent = '保存';
     }
   });
 
@@ -1071,7 +1379,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
       if (act === 'edit') {
         openAccountModal(entry);
       } else if (act === 'signin') {
-        openSignInModal(alias, entry.signInStep);
+        openSignInModal(entry);
       } else if (act === 'test') {
         btn.disabled = true;
         btn.textContent = '测试中…';
@@ -1082,6 +1390,8 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
           btn.disabled = false;
           btn.textContent = '测试';
         }
+        // It may have found out that the sign-in no longer works
+        await loadAll();
       } else if (act === 'toggle') {
         const enabled = !entry.account.enabled;
         await api(path, { method: 'PATCH', body: JSON.stringify({ version: entry.version, settings: { enabled } }) });

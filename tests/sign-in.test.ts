@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { createCertificate, thumbprint } from '../src/auth/certificate.js';
+import { EncryptedCredentialStore } from '../src/auth/crypto-store.js';
+import { GraphAppCertTokenProvider } from '../src/auth/graph-auth.js';
+import { AccountStore } from '../src/db/account-store.js';
+import { AdminStore } from '../src/db/admin-store.js';
+import { AuditStore } from '../src/db/audit-store.js';
+import { openDatabase } from '../src/db/database.js';
+import { createHttpApp } from '../src/http/app.js';
+import { createConnection } from '../src/providers/create.js';
+import { ImapSession } from '../src/providers/imap-session.js';
+import { AccountAdmin } from '../src/services/account-admin.js';
+import { AccountRegistry } from '../src/services/account-registry.js';
+import { SignIns } from '../src/services/sign-in.js';
+import { AppError, type AccountConfig, type GraphAppCertAccountConfig, type ImapPasswordAccountConfig } from '../src/types.js';
+
+const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
+const SECRET = 'abcdefghijklmnop';
+
+type Reply = Record<string, any>;
+
+/** The real console on a real port. Only the mail services on the internet are replaced. */
+async function setup(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-sign-'));
+  const db = openDatabase(path.join(dir, 'email-mcp.db'));
+  const accounts = new AccountStore(db);
+  const auditStore = new AuditStore(db);
+  const adminStore = new AdminStore(db);
+  const credentials = new EncryptedCredentialStore(path.join(dir, 'credentials.enc'), crypto.randomBytes(32).toString('base64'));
+  const accountAdmin = (actor: string) =>
+    new AccountAdmin({ accounts, audit: auditStore, credentials, actor, lockPath: path.join(dir, 'email-mcp.db') });
+  const mailbox = { ok: true, opened: [] as AccountConfig[] };
+  const connect = (account: AccountConfig) => ({
+    ...createConnection(account, credentials, { gmailBaseUrl: 'https://g.test', graphBaseUrl: 'https://m.test', defaultMaxMessageChars: 1000 }),
+    provider: { healthCheck: async () => (mailbox.opened.push(account), { ok: mailbox.ok, detail: 'AADSTS700027' }) } as never,
+  });
+  const signIns = new SignIns({
+    accounts, audit: auditStore, credentials, accountAdmin, connect,
+    verifyPassword: async (_account, { password }) => {
+      if (password !== SECRET) throw new AppError('MAIL_AUTH_FAILED', 'refused', 502);
+    },
+  });
+  adminStore.setAdminPassword('admin', 'LongEnough#1', { mustChangePassword: false, revokeSessions: false });
+  const app = createHttpApp({
+    authenticator: null as never, mailService: null as never, allowedCorsOrigins: [], readinessCheck: () => ({ ok: true, accounts: [] }),
+    admin: {
+      enabled: true, adminStore, auditStore, accounts: new AccountRegistry(accounts, connect), accountAdmin, signIns,
+      defaultBindIp: '127.0.0.1', defaultPort: 3840, sessionTtlHours: 1,
+    },
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const realFetch = globalThis.fetch;
+  let headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const call = async (method: string, url: string, body?: object): Promise<Reply> => {
+    const res = await realFetch(`${origin}/admin/api${url}`, { method, headers, body: body && JSON.stringify(body) });
+    return { status: res.status, cookie: res.headers.get('set-cookie'), body: (await res.json()) as Reply };
+  };
+  const login = async () => {
+    const res = await call('POST', '/auth/login', { username: 'admin', password: 'LongEnough#1' });
+    headers = { ...headers, Cookie: res.cookie.split(';')[0], 'X-CSRF-Token': res.body.csrfToken };
+  };
+  await login();
+  const version = (alias: string) => accounts.getStored(alias).version;
+  const actions = () => auditStore.list({ account: 'admin', limit: 50 }).filter((log) => log.action === 'admin_store_sign_in');
+  return { dir, accounts, adminStore, credentials, signIns, mailbox, origin, realFetch, call, version, actions, accountAdmin };
+}
+
+const settled = async (call: () => Promise<Reply>) => {
+  for (let i = 0; i < 200; i += 1) {
+    const { body } = await call();
+    if (!['waiting', 'checking'].includes(body.status)) return body;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return assert.fail('The sign-in did not end.');
+};
+
+test('an app password is stored only after it worked, and appears nowhere', async (t) => {
+  const { call, accounts, credentials, version, actions, dir, origin, realFetch } = await setup(t);
+  const logged = t.mock.method(console, 'error', () => {});
+  const settings = { email: 'me@x.test', imapHost: 'imap.x.test', smtpHost: 'smtp.x.test' };
+  const add = (password?: string) => call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings, password });
+  assert.equal((await add()).body.code, 'MISSING_PASSWORD');
+  assert.equal((await add('wrong')).body.code, 'MAIL_AUTH_FAILED');
+  assert.deepEqual([accounts.list().length, credentials.has('work')], [0, false]);
+  const added = await add('abcd efgh ijkl mnop');
+  assert.equal(added.status, 201);
+  const { updatedAt, ...stored } = (await credentials.get('work'))!;
+  assert.deepEqual(stored, { password: SECRET, servers: 'imap.x.test:993 smtp.x.test:465', accountHint: 'me@x.test' });
+
+  assert.equal((await call('POST', '/accounts/work/password', { version: version('work'), password: 'wrong' })).status, 502);
+  assert.equal((await credentials.get('work'))!.password, SECRET);
+  assert.equal((await call('POST', '/accounts/work/password', { version: '0.0', password: SECRET })).body.code, 'ACCOUNT_CHANGED');
+  assert.equal((await call('POST', '/accounts/work/password', { version: version('work'), password: SECRET })).status, 200);
+  assert.deepEqual(actions().map((log) => log.status).reverse(), ['error', 'error', 'ok', 'error', 'ok']);
+
+  // A broken request, of which the parser quotes a part
+  const broken = await realFetch(`${origin}/admin/api/accounts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: `{"password": ${SECRET}` });
+  assert.equal(broken.status, 400);
+  const seen = [await broken.text(), JSON.stringify((await call('GET', '/accounts')).body), JSON.stringify((await call('GET', '/audit')).body),
+    JSON.stringify(logged.mock.calls.map((c) => c.arguments)), JSON.stringify(added.body)];
+  for (const file of fs.readdirSync(dir)) seen.push(fs.readFileSync(path.join(dir, file), 'latin1'));
+  assert.ok(seen.every((text) => !text.includes(SECRET)));
+  // Each attempt reaches a mail server, so they are limited
+  const attempts = await Promise.all(Array.from({ length: 10 }, () => add('wrong')));
+  assert.ok(attempts.some((res) => res.body.code === 'TOO_MANY_SIGN_INS'));
+});
+
+test('a refused app password is marked, until it works or another one is entered', async (t) => {
+  const { credentials, accounts, accountAdmin } = await setup(t);
+  const account = accountAdmin('test').add({ alias: 'work', provider: 'imap_password', email: 'w@x.test', imapHost: '127.0.0.1', smtpHost: 'x.test' }) as ImapPasswordAccountConfig;
+  assert.equal(accounts.list().length, 1);
+  await credentials.set('work', { password: 'p', accountHint: 'w@x.test', updatedAt: '' });
+  const session = new ImapSession(account, credentials) as unknown as { password(): Promise<string>; rejectPassword(p: string): Promise<Error>; mark(p: string, refused: boolean): Promise<void> };
+  await session.password();
+  assert.match((await session.rejectPassword('p')).message, /account sign-in work/);
+  assert.ok((await credentials.get('work'))!.refusedAt);
+  await session.mark('p', false);
+  assert.equal((await credentials.get('work'))!.refusedAt, undefined);
+  await credentials.set('work', { password: 'new', accountHint: 'w@x.test', updatedAt: '' });
+  await session.mark('p', true);
+  assert.equal((await credentials.get('work'))!.refusedAt, undefined);
+});
+
+test('Microsoft: the page shows a code, and only the right mailbox is stored', async (t) => {
+  const { call, credentials, version, accountAdmin, adminStore } = await setup(t);
+  accountAdmin('test').add({ alias: 'hot', provider: 'graph_delegated_oauth', email: 'me@hotmail.test', clientId: 'app' });
+  const realTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', ((fn: () => void, ms: number, ...args: []) => realTimeout(fn, Math.min(ms, 5), ...args)) as never);
+  let mail = 'other@hotmail.test';
+  let polls: Array<() => Response> = [];
+  let onPoll = () => {};
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/consumers/oauth2/v2.0/devicecode')) {
+      assert.match(String(init.body), /client_id=app&scope=offline_access/);
+      return Response.json({ user_code: 'ABCD-1234', device_code: 'dev', verification_uri: 'https://www.microsoft.com/link', interval: 5, expires_in: 900 });
+    }
+    if (url.endsWith('/token')) {
+      onPoll();
+      return (polls.shift() ?? (() => Response.json({ access_token: 'at', refresh_token: 'rt' })))();
+    }
+    return Response.json({ mail, userPrincipalName: null });
+  });
+  const start = async () => {
+    polls = [() => Response.json({ error: 'authorization_pending' }, { status: 400 }), () => { throw new Error('offline'); }];
+    return (await call('POST', '/accounts/hot/microsoft', { version: version('hot') })).body;
+  };
+  const wrong = await start();
+  assert.deepEqual([wrong.userCode, wrong.verificationUri], ['ABCD-1234', 'https://www.microsoft.com/link']);
+  assert.doesNotMatch(JSON.stringify(wrong), /"dev"/);
+  assert.equal((await settled(() => call('GET', `/accounts/hot/sign-in/${wrong.id}`))).code, 'WRONG_MAILBOX');
+  assert.equal(credentials.has('hot'), false);
+
+  mail = 'Me@hotmail.test';
+  const right = await start();
+  assert.equal((await settled(() => call('GET', `/accounts/hot/sign-in/${right.id}`))).status, 'done');
+  assert.equal((await credentials.get('hot'))!.refreshToken, 'rt');
+  assert.equal((await call('GET', `/accounts/hot/sign-in/${wrong.id}`)).status, 404);
+
+  // Whoever was logged out meanwhile stores nothing
+  await credentials.delete('hot');
+  let answered!: () => void;
+  const polled = new Promise<void>((resolve) => (answered = resolve));
+  onPoll = () => {
+    adminStore.setAdminPassword('admin', 'LongEnough#2', { mustChangePassword: false, revokeSessions: true });
+    answered();
+  };
+  const last = await start();
+  await polled;
+  await new Promise((resolve) => realTimeout(resolve, 200));
+  assert.equal((await call('GET', `/accounts/hot/sign-in/${last.id}`)).status, 401);
+  assert.equal(credentials.has('hot'), false);
+});
+
+test('Google: the browser comes back by itself or with a pasted address', async (t) => {
+  const { call, credentials, version, accountAdmin, origin, realFetch } = await setup(t);
+  accountAdmin('test').add({ alias: 'gmail', provider: 'gmail_oauth', email: 'me@gmail.test' });
+  let emailAddress = 'me@gmail.test';
+  let scope = GMAIL_SCOPE;
+  const sent: URLSearchParams[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/profile')) return Response.json({ emailAddress });
+    sent.push(new URLSearchParams(String(init.body)));
+    return Response.json({ access_token: 'at', refresh_token: 'rt', scope });
+  });
+  const clientJson = JSON.stringify({ installed: { client_id: 'cid', client_secret: 'csecret' } });
+  const start = (json?: string) => call('POST', '/accounts/gmail/google', { version: version('gmail'), clientJson: json });
+  assert.equal((await start()).body.code, 'MISSING_GOOGLE_CLIENT');
+  const notJson = await start('{"client_secret": csecret');
+  assert.equal(notJson.body.code, 'INVALID_GOOGLE_CLIENT');
+  assert.doesNotMatch(notJson.body.message, /csecret"/);
+
+  const first = (await start(clientJson)).body;
+  const url = new URL(first.url);
+  const redirect = `${origin}/admin/oauth/google`;
+  assert.deepEqual([url.origin, url.searchParams.get('redirect_uri'), first.automatic], ['https://accounts.google.com', redirect, true]);
+  assert.doesNotMatch(JSON.stringify(first), /csecret/);
+  // Without the state of this sign-in nothing happens, and it can still be finished
+  assert.equal((await realFetch(`${redirect}?code=evil&state=guess`)).status, 400);
+  assert.equal(sent.length, 0);
+  const page = await realFetch(`${redirect}?state=${url.searchParams.get('state')}&code=c1&scope=x`);
+  assert.deepEqual([page.status, page.headers.get('referrer-policy')], [200, 'no-referrer']);
+  assert.match(await page.text(), /登录成功/);
+  assert.equal((await call('GET', `/accounts/gmail/sign-in/${first.id}`)).body.status, 'done');
+  const form = sent[0]!;
+  assert.deepEqual([form.get('code'), form.get('client_secret'), form.get('redirect_uri')], ['c1', 'csecret', redirect]);
+  assert.equal(crypto.createHash('sha256').update(form.get('code_verifier')!).digest('base64url'), url.searchParams.get('code_challenge'));
+  const { updatedAt, ...stored } = (await credentials.get('gmail'))!;
+  assert.deepEqual(stored, { refreshToken: 'rt', clientId: 'cid', clientSecret: 'csecret', accountHint: 'me@gmail.test' });
+  // The same answer does not count twice
+  await realFetch(`${redirect}?state=${url.searchParams.get('state')}&code=c2`);
+  assert.equal(sent.length, 1);
+
+  // Again with the stored client, but with another mailbox, without the permission, or refused
+  const again = async (query: string) => {
+    const { id } = (await start()).body;
+    assert.equal((await call('POST', `/accounts/gmail/google/${id}`, { address: 'http://127.0.0.1:1/?code=c&state=other' })).body.code, 'INVALID_GOOGLE_ANSWER');
+    return (await call('POST', `/accounts/gmail/google/${id}`, { address: ` http://127.0.0.1:1/?state=${id}&${query} ` })).body;
+  };
+  emailAddress = 'other@gmail.test';
+  assert.equal((await again('code=c')).code, 'WRONG_MAILBOX');
+  emailAddress = 'me@gmail.test';
+  scope = 'openid';
+  assert.equal((await again('code=c')).code, 'GMAIL_NOT_GRANTED');
+  assert.match((await again('error=access_denied')).message, /access_denied/);
+  scope = GMAIL_SCOPE;
+  assert.equal((await again('code=c')).status, 'done');
+
+  // A web client is only sent back to where it is registered
+  const web = JSON.stringify({ web: { client_id: 'w', client_secret: 's', redirect_uris: ['https://x.test/', 'http://127.0.0.1:8765/'] } });
+  const registered = (await start(web)).body;
+  assert.deepEqual([registered.redirectUri, registered.automatic], ['http://127.0.0.1:8765/', false]);
+  assert.equal((await start(JSON.stringify({ web: { client_id: 'w', client_secret: 's' } }))).body.code, 'INVALID_GOOGLE_CLIENT');
+});
+
+test('a certificate counts only after it opened the mailbox', async (t) => {
+  const { call, accounts, credentials, version, accountAdmin, mailbox } = await setup(t);
+  accountAdmin('test').add({ alias: 'org', provider: 'graph_app_cert', email: 'me@org.test' });
+  const get = async (renew?: boolean) => (await call('POST', '/accounts/org/certificate', { version: version('org'), renew })).body;
+  const created = await get();
+  assert.equal(created.inUse, false);
+  assert.doesNotMatch(JSON.stringify(created), /PRIVATE/);
+  assert.equal((await get()).thumbprint, created.thumbprint);
+  const ids = { tenantId: '11111111-2222-3333-4444-555555555555', clientId: 'AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee' };
+  const enable = (print: string, more: object = {}) =>
+    call('POST', '/accounts/org/certificate/enable', { version: version('org'), ...ids, thumbprint: print, ...more });
+  assert.equal((await enable(created.thumbprint, { tenantId: 'x' })).body.code, 'INVALID_ID');
+  mailbox.ok = false;
+  const refused = await enable(created.thumbprint);
+  assert.deepEqual([refused.body.code, accounts.get('org').enabled], ['CERTIFICATE_REFUSED', false]);
+  mailbox.ok = true;
+  assert.equal((await enable(created.thumbprint)).status, 200);
+  const account = accounts.get('org') as GraphAppCertAccountConfig;
+  assert.deepEqual([account.enabled, account.certThumbprint, account.clientId], [true, created.thumbprint, ids.clientId.toLowerCase()]);
+  assert.equal((await get()).inUse, true);
+
+  const renewed = await get(true);
+  assert.equal(renewed.inUse, false);
+  // Somebody else created another one after this was registered
+  await accountAdmin('test').prepareCertificate('org', { days: 700, pair: createCertificate('other', 700) });
+  const newest = await get();
+  assert.equal((await enable(renewed.thumbprint)).body.code, 'CERTIFICATE_CHANGED');
+  assert.equal((accounts.get('org') as GraphAppCertAccountConfig).certThumbprint, created.thumbprint);
+  assert.equal((await enable(newest.thumbprint)).status, 200);
+  assert.equal((mailbox.opened.at(-1) as GraphAppCertAccountConfig).certThumbprint, newest.thumbprint);
+
+  const listed = (await call('GET', '/accounts')).body.accounts[0].signIn;
+  assert.deepEqual([listed.ok, listed.expiresAt], [true, newest.expiresAt]);
+  const old = createCertificate('x', -1);
+  await credentials.set('cert:org', { ...old, updatedAt: '' });
+  const expired = new GraphAppCertTokenProvider({ ...account, certThumbprint: thumbprint(old.certificate) }, credentials).checkReadiness();
+  assert.deepEqual([expired.ok, expired.expired], [false, true]);
+});
+
+test('the console page allows only its own script, and wrong passwords lock its forms', async (t) => {
+  const { origin, realFetch, call } = await setup(t);
+  const page = await realFetch(`${origin}/admin/`);
+  const html = await page.text();
+  const policy = page.headers.get('content-security-policy')!;
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  assert.ok(policy.includes(`'sha256-${crypto.createHash('sha256').update(scripts[0]![1]!).digest('base64')}'`));
+  assert.doesNotThrow(() => new Function(scripts[0]![1]!));
+  assert.doesNotMatch(html, /\son[a-z]+="/);
+  const change = () => call('POST', '/auth/change-password', { currentPassword: 'wrong', newPassword: 'LongEnough#2' });
+  const statuses = [];
+  for (let i = 0; i < 6; i += 1) statuses.push((await change()).status);
+  assert.deepEqual(statuses, [403, 403, 403, 403, 403, 429]);
+});

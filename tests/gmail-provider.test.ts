@@ -479,6 +479,10 @@ test('token refresh needs a credential for the configured mailbox', async (t) =>
   assert.deepEqual(await store.get('gmail'), credential);
   status = 400;
   await assert.rejects(() => new GoogleOAuthTokenProvider(account, store).getAccessToken(), /expired or was revoked/);
+  assert.equal(new GoogleOAuthTokenProvider(account, store).checkReadiness().expired, true);
+  status = 200;
+  assert.equal(await new GoogleOAuthTokenProvider(account, store).getAccessToken(), 'at');
+  assert.equal(new GoogleOAuthTokenProvider(account, store).checkReadiness().ok, true);
 });
 
 test('a draft with alternatives the review does not show is sent as reviewed', async (t) => {

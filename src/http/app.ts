@@ -1,4 +1,4 @@
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { normalizeClientIp } from '../auth/password.js';
 import type { RbacAuthenticator } from '../auth/rbac.js';
@@ -7,6 +7,7 @@ import type { AuditStore } from '../db/audit-store.js';
 import { createEmailMcpServer } from '../mcp/server.js';
 import type { MailService } from '../services/mail-service.js';
 import type { AccountAdmin } from '../services/account-admin.js';
+import type { SignIns } from '../services/sign-in.js';
 import type { AccountRegistry } from '../services/account-registry.js';
 import { AppError } from '../types.js';
 import { createAdminRouter } from './admin-routes.js';
@@ -22,6 +23,7 @@ export interface HttpAppOptions {
     auditStore: AuditStore;
     accounts: AccountRegistry;
     accountAdmin: (actor: string) => AccountAdmin;
+    signIns: SignIns;
     defaultBindIp: string;
     defaultPort: number;
     defaultListenHost?: string;
@@ -34,6 +36,11 @@ export function createHttpApp(options: HttpAppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
+  // The default handler would log and return the message, which quotes the body and so perhaps a password
+  app.use((err: { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
+    const message = 'The request body could not be read.';
+    res.status(err.status ?? 400).json({ jsonrpc: '2.0', error: { code: -32700, message }, id: null, code: 'INVALID_BODY', message });
+  });
 
   // Minimal explicit CORS (disabled by default for server-to-server MCP security)
   if (options.allowedCorsOrigins.length > 0) {
@@ -72,6 +79,7 @@ export function createHttpApp(options: HttpAppOptions) {
         auditStore: options.admin.auditStore,
         accounts: options.admin.accounts,
         accountAdmin: options.admin.accountAdmin,
+        signIns: options.admin.signIns,
         defaultBindIp: options.admin.defaultBindIp,
         defaultPort: options.admin.defaultPort,
         defaultListenHost: options.admin.defaultListenHost,

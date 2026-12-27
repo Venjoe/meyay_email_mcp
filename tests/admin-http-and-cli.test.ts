@@ -50,6 +50,7 @@ test('Web admin forces password change on first login, manages live keys, and en
       adminStore,
       auditStore,
       accounts: new AccountRegistry(accountStore, () => ({ provider: {} as MailProvider, checkReadiness: () => ({ ok: true, detail: '' }) })),
+      signIns: null as never,
       accountAdmin: () => assert.fail(),
       defaultBindIp: '127.0.0.1',
       defaultPort: 3840,

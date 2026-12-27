@@ -16,7 +16,7 @@
 | **实时热生效** | `/mcp` 每次请求直接校验 SQLite `api_keys`，改权限或吊销即刻生效 |
 | **无默认密码** | 未设置密码前登录返回 `503 ADMIN_SETUP_REQUIRED`；若用 `ADMIN_DEFAULT_PASSWORD` 初始化，首次登录强制改密，改密前管理 API 返回 `403 PASSWORD_CHANGE_REQUIRED` |
 | **安全密码存储** | `crypto.scryptSync` + 随机 16 字节盐值，恒定时间比对 |
-| **防暴力破解 + CSRF 防护** | 同一 IP 连续失败 5 次自动锁定 5 分钟；所有写接口强制校验 `X-CSRF-Token` 与 `HttpOnly; SameSite=Strict` Session Cookie |
+| **防暴力破解 + CSRF 防护** | 同一 IP 连续失败 5 次自动锁定 5 分钟；修改密码时输错当前密码也计入；所有写接口强制校验 `X-CSRF-Token` 与 `HttpOnly; SameSite=Strict` Session Cookie |
 | **改密踢出旧会话** | 修改密码后自动吊销其他所有浏览器/设备的登录会话 |
 | **Token 仅显示一次** | 服务端只保存 `token_sha256` 与非敏感前缀 `emcp_xxxx...` |
 | **一键轮换 (Rotate)** | 保留原 `clientId`、邮箱权限和 scopes，生成新 Token 并立刻作废旧 Token |
@@ -48,7 +48,7 @@
 
 > **升级说明**：旧版本自动创建且从未改过密码的 `admin` / `admin` 账号会在启动时被移除，请按第 1 步重新设置密码。已改过密码的账号不受影响。
 
-> **安全建议**：如果从局域网其他电脑访问 `/admin`，强烈建议走 **Tailscale**（自带 WireGuard 加密），或者在前端挂 Caddy HTTPS 反向代理。
+> **安全建议**：管理员密码和邮箱的应用专用密码都会经过这个页面。如果从局域网其他电脑访问 `/admin`，请走 **Tailscale**（自带 WireGuard 加密），或者在前端挂 Caddy HTTPS 反向代理。
 
 ### 2. API Keys 与权限管理
 
@@ -74,10 +74,17 @@
 
 进入 **「邮箱账户」** 标签页，所有修改立即生效，无需重启：
 
-- **添加账户**：点击 **「+ 添加账户」**，选择类型并填写设置。保存后会显示用来保存登录凭据的命令，需要在服务器的终端里运行；网页不接收密码。Microsoft 365 账户添加后处于停用状态，按 `scripts/setup-m365-app-notes.md` 注册证书后由 `m365-account enable` 启用。
-- **登录凭据**：再次查看上述命令。
+- **添加账户**：点击 **「+ 添加账户」**，选择类型并填写设置。
+  - **IMAP / SMTP**：选择服务商会自动填好服务器，再填应用专用密码（或授权码）。服务端先用它登录 IMAP 和 SMTP，都成功才添加账户，失败则什么都不保存。服务器必须支持移动邮件（`MOVE` 和 `UIDPLUS`）；163 没有声明支持，目前很可能无法添加。
+  - **其他类型**：保存后自动打开登录窗口。
+- **登录 / 重新登录**：
+  - **Outlook.com / Hotmail**：点「获取代码」，在任意设备上打开微软的页面输入代码并登录，网页会自动显示结果。
+  - **Gmail**：选择自己的 `client_secret_….json`（以后重新登录可以不选），再打开 Google 的页面授权。如果浏览器就在服务器这台电脑上，完成后会自动更新；否则浏览器最后会停在一个打不开的 `http://127.0.0.1…` 地址，把完整地址粘贴回来即可。
+  - **Microsoft 365**：显示并下载公钥证书，请租户管理员按 `scripts/setup-m365-app-notes.md` 登记，再填写租户 ID 和应用程序 ID。只有用这个证书能打开邮箱时才会启用。账户在用时可以在这里生成新证书，旧证书会一直用到新证书启用为止。
+  - 登录的邮箱必须和账户填写的一致，否则不会保存。
+- **登录失效提示**：令牌或密码被服务商拒绝、证书过期时，页面顶部会显示提示，账户显示「已失效」；证书到期前 30 天也会提示。失效期间 `/health` 返回 `503`，重新登录后恢复。
 - **测试**：用已保存的凭据打开邮箱；IMAP 账户还会检查能否登录 SMTP 服务器。不会发送邮件。
-- **编辑**：账户名和类型不能改。修改 IMAP 或 SMTP 服务器后，已保存的应用专用密码会被删除，需要重新保存，这样即使有人登录了控制台，也不能把密码发到别的服务器。
+- **编辑**：账户名和类型不能改。修改 IMAP 或 SMTP 服务器后，已保存的应用专用密码会被删除，需要重新填写，这样即使有人登录了控制台，也不能把密码发到别的服务器。
 - **停用 / 启用**：停用后所有 API Key 都不能访问该邮箱，设置和登录凭据保留。
 - **删除**：同时删除登录凭据、该账户的规则和未发送草稿的记录，并收回指定了该账户的 API Key 的访问权。审计日志和邮箱里的邮件不受影响。换成另一个邮箱时请用新的账户名，因为审计日志按账户名保存。
 
@@ -135,9 +142,10 @@ npm run admin -- help
 # 查看账户
 npm run admin -- account list
 
-# 添加账户；输出里的 nextStep 说明怎样保存登录凭据。各类型的设置见 help
+# 添加账户，然后用 account sign-in 登录。各类型的设置见 help
 npm run admin -- account add yahoo --provider imap_password --email you@yahoo.com \
   --imap-host imap.mail.yahoo.com --smtp-host smtp.mail.yahoo.com
+npm run admin -- account sign-in yahoo
 
 # 用已保存的凭据打开邮箱，检查能否连接
 npm run admin -- account test yahoo

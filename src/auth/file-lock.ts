@@ -12,7 +12,6 @@ const SQLITE_BUSY = 5;
  * Runs `task` while no other process holds the lock for `filePath`. The lock is a write transaction
  * on an empty SQLite file, i.e. a lock of the operating system: it also works between the container
  * and scripts on the host, and it ends with its process, so it can never be left behind.
- * scripts/hotmail-oauth.mjs, which must run without a build, takes the same lock with its own copy.
  */
 export async function withFileLock<T>(
   filePath: string,

@@ -13,7 +13,9 @@ import { findExposedFiles } from './home.js';
 import { createConnection } from './providers/create.js';
 import { AccountAdmin, importAccounts, movePrivateKeys } from './services/account-admin.js';
 import { AccountRegistry } from './services/account-registry.js';
+import type { AccountConfig } from './types.js';
 import { MailService } from './services/mail-service.js';
+import { SignIns } from './services/sign-in.js';
 
 /** Reads the settings and prepares everything that does not depend on how clients connect. */
 export async function setUp(limits: { maxAttachmentBytes?: number } = {}) {
@@ -58,10 +60,13 @@ export async function setUp(limits: { maxAttachmentBytes?: number } = {}) {
     console.log(JSON.stringify({ event: 'api_keys_seeded_from_config', count: seededKeys }));
   }
 
-  const accounts = new AccountRegistry(accountStore, (account) => createConnection(account, credentialStore, config));
+  const connect = (account: AccountConfig) => createConnection(account, credentialStore, config);
+  const accounts = new AccountRegistry(accountStore, connect);
 
   const accountAdmin = (actor: string) =>
     new AccountAdmin({ accounts: accountStore, audit: auditStore, credentials: credentialStore, actor, lockPath: config.sqliteDbPath });
+
+  const signIns = new SignIns({ accounts: accountStore, audit: auditStore, credentials: credentialStore, accountAdmin, connect });
 
   const mailService = new MailService({
     accounts,
@@ -86,5 +91,5 @@ export async function setUp(limits: { maxAttachmentBytes?: number } = {}) {
     rateLimiter,
   });
 
-  return { config, db, adminStore, auditStore, accounts, accountAdmin, mailService, authenticator, cleanupTimer };
+  return { config, db, adminStore, auditStore, accounts, accountAdmin, signIns, mailService, authenticator, cleanupTimer };
 }

@@ -52,7 +52,6 @@
     "check": "npm run typecheck && npm test",
     "generate:key": "node scripts/generate-master-key.mjs",
     "generate:token": "node scripts/generate-token.mjs",
-    "hotmail:oauth": "node scripts/hotmail-oauth.mjs",
     "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && npm run build",
     "prepublishOnly": "npm run check"
   },

@@ -1,5 +1,7 @@
 # Microsoft 365 App-Only Certificate Setup Checklist
 
+The Web console does the parts on the server too: add the account, and **登录** shows the certificate, saves the IDs, and switches to the certificate only if it opens the mailbox. The parts in the tenant need an administrator either way.
+
 ## Scripted setup (recommended)
 
 Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.Send` are assigned in Exchange Online, scoped to the one mailbox, so the app cannot reach any other mailbox in the tenant.

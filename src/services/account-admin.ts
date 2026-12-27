@@ -5,6 +5,7 @@ import type { EncryptedCredentialStore, StoredCredential } from '../auth/crypto-
 import { withFileLock } from '../auth/file-lock.js';
 import type { AccountStore, RemovedAccount } from '../db/account-store.js';
 import type { AuditStore } from '../db/audit-store.js';
+import { parseAccount } from '../config.js';
 import { AppError, type AccountConfig } from '../types.js';
 
 const HOTMAIL_SCOPES = ['offline_access', 'Mail.ReadWrite', 'Mail.Send', 'User.Read'].map((scope) =>
@@ -27,14 +28,14 @@ const PENDING = 'PENDING';
 
 /** How to store the sign-in of an account. */
 export function signInStep(account: AccountConfig): string {
-  const { alias, email } = account;
+  const { alias } = account;
   switch (account.provider) {
     case 'imap_password':
-      return `Store its app password: imap-password --account ${alias}`;
+      return `Enter its app password: account sign-in ${alias}`;
     case 'gmail_oauth':
-      return `Sign in: gmail-oauth login and store, both with --email "${email}", and store with --credential-key ${account.credentialKey}. See scripts/setup-gmail-notes.md.`;
+      return `Sign in: account sign-in ${alias}. See scripts/setup-gmail-notes.md.`;
     case 'graph_delegated_oauth':
-      return `Sign in, with HOTMAIL_CLIENT_ID=${account.clientId} in .env: hotmail-oauth --email "${email}" --credential-key ${account.credentialKey}`;
+      return `Sign in: account sign-in ${alias}`;
     case 'graph_app_cert':
       return account.enabled
         ? `Create a new certificate: m365-account cert ${alias} --renew. Then register it, and run m365-account enable ${alias} ${account.tenantId} ${account.clientId}. See scripts/setup-m365-app-notes.md.`
@@ -150,7 +151,8 @@ export class AccountAdmin {
     });
   }
 
-  add(input: Record<string, unknown>): AccountConfig {
+  /** The settings of a new account with their defaults, after checking its sign-in cannot be mixed up with another. */
+  private complete(input: Record<string, unknown>): Record<string, unknown> {
     const alias = String(input.alias ?? '');
     const defaults: Record<string, unknown> = { displayName: input.email, credentialKey: alias.toLowerCase() };
     if (input.provider === 'graph_delegated_oauth') defaults.scopes = HOTMAIL_SCOPES;
@@ -170,7 +172,16 @@ export class AccountAdmin {
       if (!this.credentials) throw new AppError('MISSING_MASTER_KEY', 'CREDENTIALS_MASTER_KEY is required for IMAP accounts.', 400);
       if (this.credentials.has(alias.toLowerCase())) throw new AppError('CREDENTIAL_KEY_IN_USE', `A sign-in is still stored under '${alias.toLowerCase()}'. Choose another name.`, 409);
     }
-    const account = this.accounts.add({ ...defaults, ...input });
+    return { ...defaults, ...input };
+  }
+
+  /** The account as add() would save it. */
+  draft(input: Record<string, unknown>): AccountConfig {
+    return parseAccount(this.complete(input));
+  }
+
+  add(input: Record<string, unknown>): AccountConfig {
+    const account = this.accounts.add(this.complete(input));
     this.record('admin_add_account', account.alias, { provider: account.provider, enabled: account.enabled });
     return account;
   }
@@ -268,16 +279,23 @@ export class AccountAdmin {
    * Switches to the certificate of prepareCertificate(), after it was registered for this app. The account is
    * saved first: whatever fails after that, both pairs are there and its thumbprint names the right one.
    */
-  async enableCertificate(alias: string, ids: { tenantId: string; clientId: string }): Promise<AccountConfig> {
+  async enableCertificate(
+    alias: string,
+    ids: { tenantId: string; clientId: string },
+    expected: { thumbprint?: string; seenVersion?: string } = {}
+  ): Promise<AccountConfig> {
     const { credentials, key } = this.certificateEntry(alias);
-    const account = await this.whenIdle(alias, () =>
+    const switchOver = () =>
       credentials.update(key, async (current) => {
         const certificate = current?.next?.certificate ?? current?.certificate;
         if (!certificate) throw new AppError('MISSING_CERT_KEY', `There is no certificate for '${alias}'; run 'cert ${alias}' first.`, 409);
+        if (expected.thumbprint !== undefined && thumbprint(certificate) !== expected.thumbprint) {
+          throw new AppError('CERTIFICATE_CHANGED', 'Another certificate was created meanwhile. Nothing was changed. Register the current one.', 409);
+        }
         const result = this.accounts.update(alias, { ...ids, certThumbprint: thumbprint(certificate), enabled: true });
         return { next: this.settle(alias, current)!, result };
-      })
-    );
+      });
+    const account = await this.whenIdle(alias, switchOver, expected.seenVersion);
     this.record('admin_update_account', account.alias, { fields: [...Object.keys(ids), 'certThumbprint', 'enabled'], enabled: true });
     return account;
   }

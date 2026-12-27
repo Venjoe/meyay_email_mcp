@@ -367,6 +367,15 @@ export interface SecurityAnalysisResult {
   untrustedContentNotice: string;
 }
 
+export interface Readiness {
+  ok: boolean;
+  detail: string;
+  /** Set when there is a sign-in, but it no longer works. */
+  expired?: boolean;
+  /** When a certificate ends. */
+  expiresAt?: string;
+}
+
 export class AppError extends Error {
   readonly code: string;
   readonly statusCode: number;

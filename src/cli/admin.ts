@@ -103,8 +103,8 @@ Setup:
 Commands of meyay-email-mcp only (in the source folder: node scripts/meyay-email-mcp.mjs <command>):
   start            Run the server
   stdio <clientId> Serve the MCP client that runs this command, with the permissions of that API key
-  gmail-oauth login|store, hotmail-oauth, imap-password, m365-account cert|import|enable
-                   Store the sign-in of a mailbox; see scripts/setup-*.md
+  m365-account cert|import|enable
+                   The certificate of a Microsoft 365 account; see scripts/setup-m365-app-notes.md
 
 The folder is the current one if it holds a deployment, else the user's folder for application
 data. \`init\` prints it.
@@ -125,6 +125,8 @@ Account Commands (running servers follow at once):
               For all: [--display-name "..."] [--auto-cc-self true|false] [--daily-send-limit 20]
   account update <alias> [settings]  Settings as above; none removes an optional one
   account enable|disable <alias>
+  account sign-in <alias>            Enter the app password, or sign in with Microsoft or Google in any browser
+              [--client <file>]      Gmail: the client_secret_….json from Google Cloud; otherwise it asks for its contents the first time
   account test <alias>               Open the mailbox with the stored sign-in
   account remove <alias> --yes       Also deletes its sign-in, rules and draft records, and its entry in API keys
 
@@ -240,8 +242,8 @@ async function main() {
         else for (const a of accounts) console.log(`${a.alias}  [${a.enabled ? 'ENABLED' : 'DISABLED'}]  ${a.email}  ${a.provider}`);
         return;
       }
-      if (!target || !['add', 'update', 'enable', 'disable', 'test', 'remove'].includes(sub ?? '')) {
-        throw new Error('Usage: account list | add | update | enable | disable | test | remove <alias>. Run with `help` for the settings.');
+      if (!target || !['add', 'update', 'enable', 'disable', 'sign-in', 'test', 'remove'].includes(sub ?? '')) {
+        throw new Error('Usage: account list | add | update | enable | disable | sign-in | test | remove <alias>. Run with `help` for the settings.');
       }
 
       const admin = new AccountAdmin({
@@ -260,8 +262,20 @@ async function main() {
         return;
       }
       const current = accountStore.get(target);
+      if (sub === 'sign-in') {
+        const unknown = [...flags.keys()].find((name) => name !== 'client');
+        if (unknown) throw new Error(`Unknown option --${unknown}.`);
+        const [{ createConnection }, { SignIns }, { signIn }] = await Promise.all([
+          import('../providers/create.js'),
+          import('../services/sign-in.js'),
+          import('./sign-in.js'),
+        ]);
+        const connect = (account: typeof current) => createConnection(account, credentials, config);
+        await signIn(new SignIns({ accounts: accountStore, audit: auditStore, credentials, accountAdmin: () => admin, connect }), current, getFlag(flags, 'client'));
+        return;
+      }
       if (sub === 'test') {
-        // Slow to load, and no other command needs it
+        // Slow to load, and few commands need it
         const { createConnection, testConnection } = await import('../providers/create.js');
         const result = await testConnection(createConnection(current, credentials, config));
         console.log(JSON.stringify({ alias: current.alias, ...result }, null, 2));

@@ -67,8 +67,6 @@ test('the CLI reads .env in the working directory, and the real environment wins
   fs.writeFileSync(path.join(dir, 'other.env'), 'SQLITE_DB_PATH=./other.db\n');
   fs.writeFileSync(path.join(dir, '.env'), 'ENV_FILE_PATH=./other.env\n');
   assert.throws(() => run(), /ENV_FILE_PATH/);
-  const helper = spawnSync(process.execPath, [script('hotmail-oauth.mjs')], { cwd: dir, env: cleanEnv(), encoding: 'utf8' });
-  assert.match(helper.stderr, /ENV_FILE_PATH/);
   if (process.platform === 'win32') {
     fs.writeFileSync(path.join(dir, '.env'), 'env_file_path=./other.env\n');
     assert.throws(() => run(), /ENV_FILE_PATH/);
@@ -76,7 +74,6 @@ test('the CLI reads .env in the working directory, and the real environment wins
   // A path in the container, which Docker Compose passes in from the same file
   fs.writeFileSync(path.join(dir, '.env'), 'ENV_FILE_PATH=/app/.env\n');
   run();
-  assert.match(spawnSync(process.execPath, [script('hotmail-oauth.mjs')], { cwd: dir, env: cleanEnv(), encoding: 'utf8' }).stderr, /--email/);
   // The same file by another name: these systems ignore case
   const ignoresCase = fs.existsSync(path.join(dir, '.ENV'));
   fs.writeFileSync(path.join(dir, '.env'), `ENV_FILE_PATH=${ignoresCase ? '.ENV' : '.env'}\n`);
@@ -85,7 +82,7 @@ test('the CLI reads .env in the working directory, and the real environment wins
   assert.throws(() => run({ ENV_FILE_PATH: './missing.env' }), /missing\.env/);
 });
 
-test('the npm package has one command for the server, the CLI and the sign-in scripts', (t) => {
+test('the npm package has one command for the server, and the CLI', (t) => {
   // Clients see the version that the server itself reports
   const { name, version } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
   assert.ok(fs.readFileSync('src/mcp/server.ts', 'utf8').includes(`name: '${name}',\n    version: '${version}',`));
@@ -105,12 +102,16 @@ test('the npm package has one command for the server, the CLI and the sign-in sc
   assert.equal(run('key', 'list').status, 0);
   // As PowerShell passes on an unquoted work,hotmail
   assert.match(run('key', 'add', 'bot', '--accounts', 'work hotmail').output, /"accounts": \[\s*"work",\s*"hotmail"\s*\]/);
-  assert.match(run('hotmail-oauth').output, /--email/);
-  assert.match(run('imap-password').output, /Usage: imap-password/);
+  assert.match(run('account', 'sign-in', 'work').output, /no account 'work'/);
+  for (const [alias, ...settings] of [['yahoo', 'imap_password', '--imap-host', 'i.test', '--smtp-host', 's.test'], ['gmail', 'gmail_oauth']] as const) {
+    assert.equal(run('account', 'add', alias, '--email', `${alias}@x.test`, '--provider', ...settings).status, 0);
+  }
+  // It names the servers first, and never takes a password from a pipe
+  assert.match(run('account', 'sign-in', 'yahoo').output, /sent to i\.test and s\.test[\s\S]*in a terminal/);
+  assert.match(run('account', 'sign-in', 'gmail').output, /JSON file from Google Cloud/);
+  assert.match(run('account', 'sign-in', 'yahoo', '--client', 'x').output, /only for Gmail/);
   assert.match(run('m365-account').output, /Usage: m365-account/);
   assert.match(run('m365-account', 'enable', 'work', '1'.repeat(32), '2'.repeat(32)).output, /no account 'work'/);
-  assert.match(run('gmail-oauth').output, /Usage: gmail-oauth/);
-  assert.match(run('gmail-oauth', 'store').output, /--/);
 });
 
 test('without a deployment in the working directory, everything uses the folder of the user', (t) => {
@@ -158,7 +159,7 @@ test('without a deployment in the working directory, everything uses the folder 
   assert.match(run(m365, ['cert', 'work']).output, /no account 'work'/);
   fs.writeFileSync(path.join(home, 'x.env'), '');
   fs.writeFileSync(path.join(home, '.env'), `${settings}ENV_FILE_PATH=./x.env\n`);
-  assert.match(run(script('hotmail-oauth.mjs')).output, /sets ENV_FILE_PATH/);
+  assert.match(run(cli, ['key', 'list']).output, /ENV_FILE_PATH/);
   fs.writeFileSync(path.join(home, '.env'), settings);
   assert.deepEqual(fs.readdirSync(elsewhere), ['.env']);
 
@@ -182,10 +183,8 @@ test('without a deployment in the working directory, everything uses the folder 
     // A password manager writes the settings to a pipe once
     const piped = tempDir(t);
     execFileSync('mkfifo', [path.join(piped, '.env')]);
-    for (const [file, args] of [[cli, 'key list'], [script('hotmail-oauth.mjs'), '']] as const) {
-      const once = spawnSync('sh', ['-c', `(printf 'SQLITE_DB_PATH=./piped.db\n' > .env) & exec "$0" "$1" ${args}`, process.execPath, file], { cwd: piped, env, encoding: 'utf8', timeout: 10_000 });
-      assert.equal(once.signal, null, file);
-    }
+    const once = spawnSync('sh', ['-c', `(printf 'SQLITE_DB_PATH=./piped.db\n' > .env) & exec "$0" "$1" key list`, process.execPath, cli], { cwd: piped, env, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(once.signal, null);
     assert.equal(fs.existsSync(path.join(piped, 'piped.db')), true);
   }
   fs.rmSync(path.join(elsewhere, '.env'));

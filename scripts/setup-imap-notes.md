@@ -10,6 +10,8 @@ For Yahoo, open <https://login.yahoo.com/account/security>, choose the option to
 
 ## 2. Add the account
 
+In the Web console, **+ 添加账户** does steps 2 and 3 at once. It knows the servers of Yahoo, AOL, iCloud, Fastmail, Forward Email, QQ and 163. The last two may lack `MOVE` or `UIDPLUS`; 163 does not announce `MOVE`. With the CLI:
+
 ```bash
 docker compose exec meyay-email-mcp meyay-email-mcp account add yahoo --provider imap_password \
   --email you@yahoo.com --imap-host imap.mail.yahoo.com --smtp-host smtp.mail.yahoo.com
@@ -36,12 +38,12 @@ To turn the protection on, open the source of a few received messages from diffe
 In a terminal on the server, in the deployment folder:
 
 ```bash
-docker compose exec meyay-email-mcp node scripts/imap-password.mjs --account yahoo
+docker compose exec meyay-email-mcp meyay-email-mcp account sign-in yahoo
 ```
 
-With the npm package: `meyay-email-mcp imap-password --account yahoo`, from any folder.
+With the npm package: `meyay-email-mcp account sign-in yahoo`, from any folder.
 
-Paste the password when asked. It is not shown. The script signs in to both servers and saves the password, encrypted, only if that works.
+Paste the password when asked. It is not shown. The command signs in to both servers and saves the password, encrypted, only if that works.
 
 ## 4. Test the account
 

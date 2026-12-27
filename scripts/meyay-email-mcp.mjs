@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-/** The command of the npm package: starts the server, serves one client over stdio, stores mailbox sign-ins, or runs the admin CLI. */
-const SCRIPTS = ['gmail-oauth', 'hotmail-oauth', 'imap-password', 'm365-account'];
+/** The command of the npm package: starts the server, serves one client over stdio, or runs the admin CLI. */
 const command = process.argv[2];
 
 if (command === 'start') {
@@ -8,10 +7,9 @@ if (command === 'start') {
 } else if (command === 'stdio') {
   process.argv.splice(2, 1);
   await import('../dist/stdio.js');
-} else if (SCRIPTS.includes(command)) {
-  // Each script expects its own arguments first
+} else if (command === 'm365-account') {
   process.argv.splice(2, 1);
-  await import(`./${command}.mjs`);
+  await import('./m365-account.mjs');
 } else {
   await import('../dist/cli/admin.js');
 }

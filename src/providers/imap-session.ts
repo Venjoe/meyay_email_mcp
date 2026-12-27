@@ -1,7 +1,8 @@
 import { ImapFlow } from 'imapflow';
 import SMTPConnection from 'nodemailer/lib/smtp-connection';
 import type { EncryptedCredentialStore } from '../auth/crypto-store.js';
-import { AppError, type ImapPasswordAccountConfig } from '../types.js';
+import { signInHint } from '../auth/graph-auth.js';
+import { AppError, type ImapPasswordAccountConfig, type Readiness } from '../types.js';
 import { sendResultUnknown } from './shared.js';
 
 const IDLE_CLOSE_MS = 60_000;
@@ -39,7 +40,8 @@ export interface MailSession {
   close?(): Promise<void>;
 }
 
-const setupHint = (alias: string) => `Run scripts/imap-password.mjs --account ${alias} (npm package: meyay-email-mcp imap-password --account ${alias}) to store an app password.`;
+/** Without `update`, whether the password was refused is not kept. */
+type PasswordStore = Pick<EncryptedCredentialStore, 'get'> & Partial<Pick<EncryptedCredentialStore, 'update'>>;
 
 /** Kept with the app password, which must never go to another server than the ones it was entered for. */
 export function passwordServers(account: ImapPasswordAccountConfig): string {
@@ -49,22 +51,25 @@ export function passwordServers(account: ImapPasswordAccountConfig): string {
 export function checkImapReadiness(
   account: ImapPasswordAccountConfig,
   store: EncryptedCredentialStore | null
-): { ok: boolean; detail: string } {
+): Readiness {
   if (!store) return { ok: false, detail: 'CREDENTIALS_MASTER_KEY is not configured' };
-  return store.has(account.credentialKey)
-    ? { ok: true, detail: 'App password present (encrypted)' }
-    : { ok: false, detail: `No app password stored. ${setupHint(account.alias)}` };
+  const credential = store.peek(account.credentialKey);
+  if (!credential?.password) return { ok: false, detail: `No app password stored. ${signInHint(account.alias)}` };
+  return credential.refusedAt
+    ? { ok: false, expired: true, detail: `The mail server refused the stored app password. ${signInHint(account.alias)}` }
+    : { ok: true, detail: 'App password present (encrypted)' };
 }
 
 export class ImapSession implements MailSession {
   private readonly account: ImapPasswordAccountConfig;
-  private readonly store: Pick<EncryptedCredentialStore, 'get'> | null;
+  private readonly store: PasswordStore | null;
   private client: ImapFlow | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private idleTimer: NodeJS.Timeout | undefined;
+  private isMarked = false;
   private authFailure: { password: string; until: number } | null = null;
 
-  constructor(account: ImapPasswordAccountConfig, store: Pick<EncryptedCredentialStore, 'get'> | null) {
+  constructor(account: ImapPasswordAccountConfig, store: PasswordStore | null) {
     this.account = account;
     this.store = store;
   }
@@ -74,24 +79,39 @@ export class ImapSession implements MailSession {
     const credential = await this.store?.get(credentialKey);
     const isForThese = credential?.servers === undefined || credential.servers === passwordServers(this.account);
     if (!credential?.password || !isForThese || credential.accountHint?.toLowerCase() !== email.toLowerCase()) {
-      throw new AppError('MISSING_PASSWORD', `No app password found for '${alias}'. ${setupHint(alias)}`, 503);
+      throw new AppError('MISSING_PASSWORD', `No app password found for '${alias}'. ${signInHint(alias)}`, 503);
     }
     if (this.authFailure?.password === credential.password && Date.now() < this.authFailure.until) {
       throw this.authError();
     }
+    this.isMarked = credential.refusedAt !== undefined;
     return credential.password;
+  }
+
+  /** Keeps whether the server refuses the password, so that the web console can tell which accounts need a person. */
+  private async mark(password: string, refused: boolean): Promise<void> {
+    if (this.isMarked === refused || !this.store?.update) return;
+    this.isMarked = refused;
+    await this.store
+      .update(this.account.credentialKey, async (current) => {
+        // Not one that was entered meanwhile
+        if (current?.password !== password) return { result: null };
+        return { next: { ...current, refusedAt: refused ? new Date().toISOString() : undefined }, result: null };
+      })
+      .catch(() => {});
   }
 
   private authError(): AppError {
     const { alias } = this.account;
     return new AppError(
       'MAIL_AUTH_FAILED',
-      `The mail server refused the app password for '${alias}'. It may have been revoked. ${setupHint(alias)}`,
+      `The mail server refused the app password for '${alias}'. It may have been revoked. ${signInHint(alias)}`,
       502
     );
   }
 
-  private rejectPassword(password: string): AppError {
+  private async rejectPassword(password: string): Promise<AppError> {
+    await this.mark(password, true);
     this.authFailure = { password, until: Date.now() + AUTH_RETRY_MS };
     return this.authError();
   }
@@ -115,9 +135,10 @@ export class ImapSession implements MailSession {
     try {
       await client.connect();
     } catch (err) {
-      if ((err as { authenticationFailed?: boolean }).authenticationFailed) throw this.rejectPassword(password);
+      if ((err as { authenticationFailed?: boolean }).authenticationFailed) throw await this.rejectPassword(password);
       throw err;
     }
+    await this.mark(password, false);
     // Without these, moving means "copy, then permanently delete", and new message IDs stay unknown
     if (!client.capabilities.has('MOVE') || !client.capabilities.has('UIDPLUS')) {
       client.close();
@@ -202,7 +223,7 @@ export class ImapSession implements MailSession {
       });
     } catch (err) {
       const { code, responseCode } = err as { code?: string; responseCode?: number };
-      if (code === 'EAUTH' && responseCode && responseCode >= 500) throw this.rejectPassword(password);
+      if (code === 'EAUTH' && responseCode && responseCode >= 500) throw await this.rejectPassword(password);
       throw err;
     } finally {
       connection.close();

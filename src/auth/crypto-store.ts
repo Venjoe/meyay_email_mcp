@@ -18,10 +18,14 @@ export interface StoredCredential {
   /** Waits until the certificate is registered. The server uses it once its thumbprint is the one of the account. */
   next?: CertificatePair;
   updatedAt: string;
+  /** Set while the mail server or the sign-in service refuses it, so that a person has to sign in again. */
+  refusedAt?: string;
   accountHint?: string;
   /** Google only: its token endpoint requires the OAuth client's ID and secret with every refresh. */
   clientId?: string;
   clientSecret?: string;
+  /** Google web clients only: the address registered for them. */
+  redirectUri?: string;
 }
 
 interface CredentialEnvelope {
@@ -35,7 +39,7 @@ type CredentialMap = Record<string, StoredCredential>;
 
 /**
  * AES-256-GCM encrypted credential store with atomic writes. Changes are serialized by a
- * mutex within this process and a file lock against others, such as the sign-in scripts.
+ * mutex within this process and a file lock against others, such as the CLI.
  * Designed for safely rotating OAuth2 refresh tokens without race conditions.
  */
 export class EncryptedCredentialStore {
@@ -184,13 +188,17 @@ export class EncryptedCredentialStore {
     );
   }
 
-  has(key: string): boolean {
-    if (!fs.existsSync(this.filePath)) return false;
+  /** The entry as it is now, without waiting for others. Null also when the store cannot be read. */
+  peek(key: string): StoredCredential | null {
     try {
-      const map = this.readMapSync();
-      return Boolean(map[key]?.refreshToken || map[key]?.password || map[key]?.privateKey);
+      return this.readMapSync()[key] ?? null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  has(key: string): boolean {
+    const entry = this.peek(key);
+    return Boolean(entry?.refreshToken || entry?.password || entry?.privateKey);
   }
 }

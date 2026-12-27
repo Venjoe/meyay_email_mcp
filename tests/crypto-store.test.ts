@@ -80,40 +80,6 @@ test('a second process cannot overwrite a refresh that is under way', async (t) 
   await script.set('gmail', { refreshToken: 'g2', updatedAt: '' });
 });
 
-test('hotmail-oauth.mjs waits for a refresh in the running server', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-cred-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const filePath = path.join(dir, 'credentials.enc');
-  const key = crypto.randomBytes(32).toString('base64');
-  const server = new EncryptedCredentialStore(filePath, key);
-  await server.set('gmail', { refreshToken: 'old', updatedAt: '' });
-
-  // Microsoft's answers, and no waiting between polls
-  const preload = `
-    const timer = globalThis.setTimeout;
-    globalThis.setTimeout = (fn, ms, ...args) => timer(fn, Math.min(ms, 20), ...args);
-    globalThis.fetch = async (url) => Response.json(
-      url.endsWith('/devicecode') ? { message: 'SIGN IN', device_code: 'd' }
-      : url.endsWith('/token') ? { refresh_token: 'new', access_token: 'a' }
-      : { mail: 'owner@hotmail.example' });`;
-  const child = spawn(
-    process.execPath,
-    ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, path.resolve('scripts/hotmail-oauth.mjs'), '--email', 'owner@hotmail.example'],
-    { cwd: dir, env: { CREDENTIALS_MASTER_KEY: key, HOTMAIL_CLIENT_ID: 'c', CREDENTIALS_FILE_PATH: filePath }, stdio: ['ignore', 'pipe', 'pipe'] }
-  );
-  let errors = '';
-  child.stderr.on('data', (chunk) => (errors += String(chunk)));
-  const exited = once(child, 'exit');
-  await server.update('gmail', async () => {
-    await Promise.race([once(child.stdout, 'data'), exited]);
-    await Promise.race([exited, sleep(1000)]);
-    return { next: { refreshToken: 'rotated', updatedAt: '' }, result: null };
-  });
-  assert.equal((await exited)[0], 0, errors);
-  assert.equal((await server.get('gmail'))?.refreshToken, 'rotated');
-  assert.equal((await server.get('hotmail'))?.refreshToken, 'new');
-});
-
 test('a Hotmail refresh needs a credential for the configured mailbox', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-cred-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -133,5 +99,19 @@ test('a Hotmail refresh needs a credential for the configured mailbox', async (t
   assert.equal(requests, 0);
   await store.set('hotmail', { refreshToken: 'rt', updatedAt: '', accountHint: 'Owner@hotmail.example' });
   assert.equal(await token(), 'at');
+  assert.equal((await store.get('hotmail'))?.refreshToken, 'rotated');
+
+  // A refusal is kept for the web console, a passing problem is not, and a later success clears it
+  const readiness = () => new GraphDelegatedOAuthTokenProvider(account, store).checkReadiness();
+  const answer = (body: object, status: number) => t.mock.method(globalThis, 'fetch', async () => Response.json(body, { status }));
+  answer({ error: 'temporarily_unavailable' }, 503);
+  await assert.rejects(token);
+  assert.deepEqual([readiness().ok, readiness().expired], [true, undefined]);
+  answer({ error: 'invalid_grant' }, 400);
+  await assert.rejects(token, /account sign-in hotmail/);
+  assert.deepEqual([readiness().ok, readiness().expired], [false, true]);
+  answer({ access_token: 'at' }, 200);
+  assert.equal(await token(), 'at');
+  assert.equal(readiness().ok, true);
   assert.equal((await store.get('hotmail'))?.refreshToken, 'rotated');
 });

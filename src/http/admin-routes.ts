@@ -1,11 +1,14 @@
+import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { ROLE_PRESETS, normalizeClientIp } from '../auth/password.js';
+import { RateLimiter } from '../auth/rate-limiter.js';
 import type { AdminSessionRecord, AdminStore } from '../db/admin-store.js';
 import type { AuditStore } from '../db/audit-store.js';
 import { accountFields } from '../config.js';
 import { signInStep, type AccountAdmin } from '../services/account-admin.js';
 import type { AccountRegistry } from '../services/account-registry.js';
+import type { Operator, SignIns } from '../services/sign-in.js';
 import { ALL_PERMISSION_SCOPES, AppError } from '../types.js';
 import { renderAdminUiHtml } from './admin-ui.js';
 
@@ -21,6 +24,7 @@ export interface AdminRouterOptions {
   auditStore: AuditStore;
   accounts: AccountRegistry;
   accountAdmin: (actor: string) => AccountAdmin;
+  signIns: SignIns;
   defaultBindIp: string;
   defaultPort: number;
   defaultListenHost?: string;
@@ -90,9 +94,30 @@ const updateKeySchema = z.object({
 const CLI_ONLY_SETTINGS = ['credentialKey', 'privateKeyPath', 'certThumbprint', 'scopes'];
 
 const accountSettingsSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]));
-const createAccountSchema = z.object({ alias: z.string().min(1), provider: z.string(), settings: accountSettingsSchema });
+const createAccountSchema = z.object({ alias: z.string().min(1), provider: z.string(), settings: accountSettingsSchema, password: z.string().max(1000).optional() });
 const updateAccountSchema = z.object({ version: z.string(), settings: accountSettingsSchema });
 const testAccountSchema = z.object({ version: z.string() });
+const passwordSchema = z.object({ version: z.string(), password: z.string().max(1000) });
+const googleSchema = z.object({ version: z.string(), clientJson: z.string().max(20_000).optional() });
+const googleAnswerSchema = z.object({ address: z.string().max(5000) });
+const certificateSchema = z.object({ version: z.string(), renew: z.boolean().optional() });
+const enableCertificateSchema = z.object({
+  version: z.string(), tenantId: z.string().max(100), clientId: z.string().max(100), thumbprint: z.string().max(100),
+});
+
+/** Each attempt contacts a mail server, which may lock the mailbox after several wrong passwords. */
+const SIGN_INS_PER_MINUTE = 10;
+const GOOGLE_PATH = '/oauth/google';
+
+/** Only the script of the page itself may run, and it may only talk to this server. */
+function contentSecurityPolicy(html: string): string {
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+  const hash = crypto.createHash('sha256').update(script).digest('base64');
+  return [
+    "default-src 'none'", `script-src 'sha256-${hash}'`, "style-src 'unsafe-inline'", "connect-src 'self'",
+    "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+  ].join('; ');
+}
 
 function assertAccountSettings(provider: string, settings: Record<string, unknown>): void {
   const allowed = accountFields(provider)?.filter((field) => !['alias', 'provider', ...CLI_ONLY_SETTINGS].includes(field));
@@ -124,15 +149,34 @@ function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
 export function createAdminRouter(options: AdminRouterOptions) {
   const router = express.Router();
   const lockouts = new Map<string, LoginLockout>();
+  const signInLimit = new RateLimiter(60_000);
   const MAX_FAILURES = 5;
   const LOCKOUT_MS = 5 * 60_000;
 
   const uiHtml = renderAdminUiHtml();
+  const uiPolicy = contentSecurityPolicy(uiHtml);
+
+  /** Answers for an address with too many wrong passwords. */
+  function refuseLocked(res: Response, ip: string): boolean {
+    const lock = lockouts.get(ip);
+    if (!lock || lock.lockedUntilMs <= Date.now()) return false;
+    const waitSec = Math.ceil((lock.lockedUntilMs - Date.now()) / 1000);
+    res.status(429).json({ code: 'LOGIN_LOCKED', message: `Too many failed attempts. Try again in ${waitSec} seconds.` });
+    return true;
+  }
+
+  function countFailure(ip: string): number {
+    const failures = (lockouts.get(ip)?.failures ?? 0) + 1;
+    lockouts.set(ip, { failures, lockedUntilMs: failures >= MAX_FAILURES ? Date.now() + LOCKOUT_MS : 0 });
+    return failures;
+  }
 
   // Serve Web Console HTML
   router.get('/', (_req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', uiPolicy);
+    res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(uiHtml);
@@ -191,15 +235,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.post('/api/auth/login', (req: Request, res: Response) => {
     const ip = getClientIp(req);
-    const lock = lockouts.get(ip);
-    if (lock && lock.lockedUntilMs > Date.now()) {
-      const waitSec = Math.ceil((lock.lockedUntilMs - Date.now()) / 1000);
-      res.status(429).json({
-        code: 'LOGIN_LOCKED',
-        message: `Too many failed attempts. Try again in ${waitSec} seconds.`,
-      });
-      return;
-    }
+    if (refuseLocked(res, ip)) return;
 
     const parsed = z
       .object({ username: z.string().min(1), password: z.string().min(1) })
@@ -219,17 +255,13 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
     const user = options.adminStore.verifyAdminCredentials(parsed.data.username, parsed.data.password);
     if (!user) {
-      const nextFailures = (lock?.failures ?? 0) + 1;
-      lockouts.set(ip, {
-        failures: nextFailures,
-        lockedUntilMs: nextFailures >= MAX_FAILURES ? Date.now() + LOCKOUT_MS : 0,
-      });
+      const failures = countFailure(ip);
       options.auditStore.record({
         clientId: `web:${parsed.data.username}`,
         account: 'admin',
         action: 'admin_login_failed',
         status: 'blocked',
-        details: { ip, failures: nextFailures },
+        details: { ip, failures },
       });
       res.status(401).json({ code: 'INVALID_CREDENTIALS', message: '用户名或密码错误。' });
       return;
@@ -286,6 +318,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.post('/api/auth/change-password', requireSession(true), (req: AuthedRequest, res: Response) => {
     const session = req.adminSession!;
+    // Or a stolen session could be used to find out the password
+    if (refuseLocked(res, getClientIp(req))) return;
     const parsed = changePasswordSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ code: 'INVALID_INPUT', message: '新密码至少需要 8 位字符。' });
@@ -294,6 +328,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
     const verified = options.adminStore.verifyAdminCredentials(session.username, parsed.data.currentPassword);
     if (!verified) {
+      countFailure(getClientIp(req));
       res.status(403).json({ code: 'WRONG_PASSWORD', message: '当前密码不正确。' });
       return;
     }
@@ -350,10 +385,17 @@ export function createAdminRouter(options: AdminRouterOptions) {
     res.json({ accounts });
   });
 
-  router.post('/api/accounts', requireSession(false), (req: AuthedRequest, res: Response) => {
-    const { alias, provider, settings } = parseBody(createAccountSchema, req.body);
+  router.post('/api/accounts', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { alias, provider, settings, password } = parseBody(createAccountSchema, req.body);
     assertAccountSettings(provider, settings);
-    const account = options.accountAdmin(`web:${req.adminSession!.username}`).add({ ...settings, alias, provider });
+    const input = { ...settings, alias, provider };
+    if (provider === 'imap_password') {
+      limitSignIns(req);
+      const account = await options.signIns.addWithPassword(input, password ?? '', operator(req));
+      res.status(201).json({ account, signInStep: signInStep(account) });
+      return;
+    }
+    const account = options.accountAdmin(operator(req).actor).add(input);
     res.status(201).json({ account, signInStep: signInStep(account) });
   });
 
@@ -380,6 +422,88 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.post('/api/accounts/:alias/test', requireSession(false), async (req: AuthedRequest, res: Response) => {
     const { version } = parseBody(testAccountSchema, req.body);
     res.json(await options.accounts.test(String(req.params.alias), version));
+  });
+
+  // ---- Signing in to mailboxes ----
+
+  function operator(req: AuthedRequest): Operator {
+    const { username, tokenSha256 } = req.adminSession!;
+    return { actor: `web:${username}`, isAllowed: () => options.adminStore.hasSession(tokenSha256) };
+  }
+
+  function limitSignIns(req: AuthedRequest): void {
+    const { allowed, retryAfterSec } = signInLimit.check(req.adminSession!.username, SIGN_INS_PER_MINUTE);
+    if (!allowed) throw new AppError('TOO_MANY_SIGN_INS', `Too many sign-ins. Try again in ${retryAfterSec} seconds.`, 429);
+  }
+
+  router.post('/api/accounts/:alias/password', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { version, password } = parseBody(passwordSchema, req.body);
+    limitSignIns(req);
+    await options.signIns.savePassword(String(req.params.alias), password, operator(req), version);
+    res.json({ ok: true });
+  });
+
+  router.post('/api/accounts/:alias/microsoft', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { version } = parseBody(testAccountSchema, req.body);
+    limitSignIns(req);
+    const { id, userCode, verificationUri, expiresAt } = await options.signIns.startMicrosoft(String(req.params.alias), operator(req), version);
+    res.json({ id, userCode, verificationUri, expiresAt });
+  });
+
+  router.post('/api/accounts/:alias/google', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { version, clientJson } = parseBody(googleSchema, req.body);
+    limitSignIns(req);
+    // Google sends the browser to an address of its own computer. Only there can this server be behind it
+    const host = req.headers.host ?? '';
+    const isLocal = /^(localhost|127\.0\.0\.1):\d+$/.test(host);
+    const here = `http://${isLocal ? host : `127.0.0.1:${options.defaultPort}`}${req.baseUrl}${GOOGLE_PATH}`;
+    const started = await options.signIns.startGoogle(String(req.params.alias), operator(req), { clientJson, redirectUri: here, seenVersion: version });
+    res.json({ ...started, automatic: isLocal && started.redirectUri === here });
+  });
+
+  router.post('/api/accounts/:alias/google/:id', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { address } = parseBody(googleAnswerSchema, req.body);
+    res.json(await options.signIns.finishGoogle(String(req.params.id), address));
+  });
+
+  router.get('/api/accounts/:alias/sign-in/:id', requireSession(false), (req: AuthedRequest, res: Response) => {
+    res.json(options.signIns.status(String(req.params.alias), String(req.params.id)));
+  });
+
+  router.delete('/api/accounts/:alias/sign-in/:id', requireSession(false), (req: AuthedRequest, res: Response) => {
+    options.signIns.cancel(String(req.params.alias), String(req.params.id));
+    res.json({ ok: true });
+  });
+
+  router.post('/api/accounts/:alias/certificate', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { version, renew } = parseBody(certificateSchema, req.body);
+    limitSignIns(req);
+    res.json(await options.signIns.certificate(String(req.params.alias), operator(req), { renew, seenVersion: version }));
+  });
+
+  router.post('/api/accounts/:alias/certificate/enable', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { version, ...ids } = parseBody(enableCertificateSchema, req.body);
+    limitSignIns(req);
+    res.json({ account: await options.signIns.enableCertificate(String(req.params.alias), ids, operator(req), version) });
+  });
+
+  /**
+   * Google sends the browser here. The session cookie does not come along from another site; what counts is the
+   * secret state in the address, and that the person who started the sign-in is still logged in.
+   */
+  router.get(GOOGLE_PATH, async (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    try {
+      const result = await options.signIns.finishGoogle(String(req.query.state ?? ''), `http://127.0.0.1${req.originalUrl}`);
+      if (result.status === 'done') res.send('登录成功，已保存。可以关闭这一页，回到管理界面。');
+      else if (result.status === 'failed') res.status(400).send(`登录没有完成。${result.message}`);
+      else res.send('正在验证，请回到管理界面查看结果。');
+    } catch (err) {
+      res.status(400).send(`登录没有完成。${err instanceof AppError ? err.message : ''}`);
+    }
   });
 
   // ---- API Key CRUD ----

@@ -21,15 +21,9 @@ import { AuditStore } from '../dist/db/audit-store.js';
 import { openDatabase } from '../dist/db/database.js';
 import { loadEnvFile } from '../dist/env.js';
 import { AccountAdmin, importAccounts, movePrivateKeys } from '../dist/services/account-admin.js';
+import { parseEntraId } from '../dist/services/sign-in.js';
 
 const USAGE = 'Usage: m365-account.mjs cert <alias> [--renew] | import <alias> | enable <alias> <tenantId> <clientId>';
-
-/** Accepts an ID with or without dashes or braces and returns it in the usual form. */
-function parseId(id) {
-  const parts = /^\{?([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})\}?$/i.exec(id);
-  if (!parts) throw new Error(`Not a tenant or client ID: ${id}`);
-  return parts.slice(1).join('-').toLowerCase();
-}
 
 let db;
 try {
@@ -37,7 +31,7 @@ try {
   const [command, name, ...rawIds] = args.filter((arg) => arg !== '--renew');
   const renew = args.includes('--renew');
   if (!name || rawIds.length !== { cert: 0, import: 0, enable: 2 }[command] || (renew && command !== 'cert')) throw new Error(USAGE);
-  const [tenantId, clientId] = rawIds.map(parseId);
+  const [tenantId, clientId] = rawIds.map(parseEntraId);
   if (command === 'import' && process.stdin.isTTY) {
     throw new Error(`Send the private key and the certificate as PEM text: cat key.pem crt.pem | m365-account import ${name}`);
   }

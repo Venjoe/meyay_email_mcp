@@ -39,7 +39,6 @@ function dependsOnFolder(value: string): boolean {
 /**
  * The folder with .env, config/ and data/: EMAIL_MCP_HOME, or the working directory if it holds
  * a deployment or the environment has ENV_FILE_PATH or a path relative to it, or else the user's folder for application data.
- * scripts/load-env.mjs follows the same rules.
  */
 export function resolveHome(): string {
   const chosen = process.env.EMAIL_MCP_HOME?.trim();
