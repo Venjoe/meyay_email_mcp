@@ -507,7 +507,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
         <div class="field">
           <label class="check-item" style="display:inline-flex;"><input id="afAutoCc" type="checkbox"><span>发信时自动抄送给自己</span></label>
         </div>
-        <div id="afServerNote" class="muted hidden">修改 IMAP 或 SMTP 服务器后，已保存的应用专用密码会被删除，需要重新保存。</div>
+        <div id="afServerNote" class="muted hidden">修改服务器、额外信任的证书或 OAuth 应用后，已保存的登录会被删除，需要重新登录。</div>
         <div class="row" style="justify-content:flex-end;margin-top:16px;">
           <button class="btn" type="button" id="cancelAccountModalBtn">取消</button>
           <button class="btn btn-primary" type="submit" id="saveAccountBtn">保存</button>
@@ -745,6 +745,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
 
   const PROVIDERS = {
     imap_password: 'IMAP / SMTP（应用专用密码）',
+    imap_oauth: 'IMAP / SMTP（OAuth 登录）',
     gmail_oauth: 'Gmail',
     graph_delegated_oauth: 'Outlook.com / Hotmail（个人）',
     graph_app_cert: 'Microsoft 365（证书）',
@@ -755,13 +756,25 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     ['displayName', '显示名称（留空则用邮箱地址）', '', false],
     ['dailySendLimit', '每日发信上限', '20', false],
   ];
+  const SERVER_FIELDS = [
+    ['imapHost', 'IMAP 服务器', 'imap.example.com', true],
+    ['imapPort', 'IMAP 端口', '993', false],
+    ['imapSecurity', 'IMAP 加密方式', '自动（143 端口用 STARTTLS，其他用 TLS）', false],
+    ['smtpHost', 'SMTP 服务器', 'smtp.example.com', true],
+    ['smtpPort', 'SMTP 端口', '465', false],
+    ['smtpSecurity', 'SMTP 加密方式', '自动（465 端口用 TLS，其他用 STARTTLS）', false],
+    ['trustedAuthservId', '可信的收信服务器名（可选，用于白名单保护）', '', false],
+    ['tlsCertificate', '额外信任的证书（可选，PEM 格式，用于 Proton Bridge 或自建服务器）', '-----BEGIN CERTIFICATE-----', false],
+  ];
   const ACCOUNT_FIELDS = {
-    imap_password: [
-      ['imapHost', 'IMAP 服务器', 'imap.example.com', true],
-      ['imapPort', 'IMAP 端口', '993', false],
-      ['smtpHost', 'SMTP 服务器', 'smtp.example.com', true],
-      ['smtpPort', 'SMTP 端口', '465', false],
-      ['trustedAuthservId', '可信的收信服务器名（可选，用于白名单保护）', '', false],
+    imap_password: SERVER_FIELDS,
+    imap_oauth: [
+      ...SERVER_FIELDS,
+      ['clientId', '应用程序（客户端）ID', '', true],
+      ['scopes', '权限范围（用空格分隔）', '', true],
+      ['tokenUrl', '令牌地址（token endpoint）', 'https://', true],
+      ['deviceUrl', '设备码地址（有就填，优先使用）', 'https://', false],
+      ['authorizeUrl', '授权页地址（没有设备码时必填）', 'https://', false],
     ],
     gmail_oauth: [],
     graph_delegated_oauth: [['clientId', '应用程序（客户端）ID', '', true]],
@@ -770,17 +783,19 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
       ['clientId', '应用程序（客户端）ID（可在登记证书后填写）', '', false],
     ],
   };
-  // [name, mail domains, IMAP server, SMTP server, SMTP port, where to get the password]
+  // [name, mail domains, IMAP server, SMTP server, SMTP port, where to get the password, IMAP port and security if unusual]
   const PRESETS = [
     ['Yahoo', ['yahoo.com', 'ymail.com', 'rocketmail.com'], 'imap.mail.yahoo.com', 'smtp.mail.yahoo.com', 465, '在 Yahoo 的「账户安全」页面生成应用密码。'],
     ['iCloud', ['icloud.com', 'me.com', 'mac.com'], 'imap.mail.me.com', 'smtp.mail.me.com', 587, '在 account.apple.com 的「登录与安全」里生成 App 专用密码。'],
-    ['QQ 邮箱', ['qq.com', 'foxmail.com'], 'imap.qq.com', 'smtp.qq.com', 465, '先在 QQ 邮箱的设置里开启 IMAP 服务，再用它给出的授权码。如果服务器不支持移动邮件，暂时不能添加。'],
-    ['163 邮箱', ['163.com'], 'imap.163.com', 'smtp.163.com', 465, '先在 163 邮箱的设置里开启 IMAP 服务，再用它给出的授权密码。163 的服务器没有声明支持移动邮件，目前很可能无法添加。'],
+    ['QQ 邮箱', ['qq.com', 'foxmail.com'], 'imap.qq.com', 'smtp.qq.com', 465, '先在 QQ 邮箱的设置里开启 IMAP 服务，再用它给出的授权码。'],
+    ['163 邮箱', ['163.com'], 'imap.163.com', 'smtp.163.com', 465, '先在 163 邮箱的设置里开启 IMAP 服务，再用它给出的授权密码。'],
     ['Forward Email', [], 'imap.forwardemail.net', 'smtp.forwardemail.net', 465, '在 Forward Email 的 Aliases 页面为这个地址生成密码。'],
     ['Fastmail', ['fastmail.com', 'fastmail.fm'], 'imap.fastmail.com', 'smtp.fastmail.com', 465, '在 Fastmail 的「Privacy & Security」里生成应用密码。'],
+    ['Proton Bridge', [], '127.0.0.1', '127.0.0.1', 1025, '用 Bridge 里显示的密码，不是 Proton 的登录密码。再从 Bridge 的高级设置导出 TLS 证书，把 cert.pem 的内容粘贴到「额外信任的证书」。Bridge 和本服务要在同一台电脑上；用 Docker 时把服务器改成容器能访问的地址。', 1143, 'starttls'],
     ['AOL', ['aol.com'], 'imap.aol.com', 'smtp.aol.com', 465, '在 AOL 的「账户安全」页面生成应用密码。'],
   ];
   const NUMBER_FIELDS = ['dailySendLimit', 'imapPort', 'smtpPort'];
+  const SECURITY = { tls: 'TLS', starttls: 'STARTTLS' };
 
   /** A certificate cannot be renewed at the last minute: it has to be registered first. */
   function endsSoon(signIn) {
@@ -838,21 +853,28 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
   /** What the form shows for a setting. PENDING stands for an ID that is not known yet. */
   function accountValue(account, field) {
     const value = account ? account[field] : undefined;
-    return value === undefined || value === 'PENDING' ? '' : String(value);
+    return value === undefined || value === 'PENDING' ? '' : Array.isArray(value) ? value.join(' ') : String(value);
   }
 
   function renderAccountFields() {
     const provider = $('afProvider').value;
     const account = state.editingAccount && state.editingAccount.account;
     // What was typed stays when the type changes
-    const typed = Object.fromEntries(Array.from($('afFields').querySelectorAll('input'), (el) => [el.dataset.field, el.value]));
-    $('afFields').innerHTML = [...COMMON_FIELDS, ...ACCOUNT_FIELDS[provider]].map(([field, label, hint, required]) =>
-      '<div class="col field"><label for="af-' + field + '">' + esc(label) + '</label>' +
-      '<input id="af-' + field + '" data-field="' + field + '" type="' + (NUMBER_FIELDS.includes(field) ? 'number' : 'text') + '"' +
-      ' placeholder="' + esc(hint) + '" value="' + esc(account ? accountValue(account, field) : typed[field] || '') + '"' +
-      (required ? ' required' : '') + '></div>'
-    ).join('');
-    if (account && provider === 'imap_password') show($('afServerNote'));
+    const typed = Object.fromEntries(Array.from($('afFields').querySelectorAll('[data-field]'), (el) => [el.dataset.field, el.value]));
+    $('afFields').innerHTML = [...COMMON_FIELDS, ...ACCOUNT_FIELDS[provider]].map(([field, label, hint, required]) => {
+      const value = account ? accountValue(account, field) : typed[field] || '';
+      const id = 'id="af-' + field + '" data-field="' + field + '"';
+      const hinted = ' placeholder="' + esc(hint) + '"';
+      const isLong = field === 'tlsCertificate';
+      const control = field.endsWith('Security')
+        ? '<select ' + id + '><option value="">' + esc(hint) + '</option>' +
+          Object.entries(SECURITY).map(([key, name]) => '<option value="' + key + '"' + (key === value ? ' selected' : '') + '>' + name + '</option>').join('') + '</select>'
+        : isLong
+          ? '<textarea ' + id + hinted + ' rows="3" spellcheck="false">' + esc(value) + '</textarea>'
+          : '<input ' + id + hinted + ' type="' + (NUMBER_FIELDS.includes(field) ? 'number' : 'text') + '" value="' + esc(value) + '"' + (required ? ' required' : '') + '>';
+      return '<div class="col field"' + (isLong ? ' style="flex-basis:100%;"' : '') + '><label for="af-' + field + '">' + esc(label) + '</label>' + control + '</div>';
+    }).join('');
+    if (account && provider.startsWith('imap_')) show($('afServerNote'));
     else hide($('afServerNote'));
     const isNewImap = !account && provider === 'imap_password';
     $('afPassword').required = isNewImap;
@@ -867,7 +889,9 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     $('afPresetNote').textContent = preset ? preset[5] : '';
     if (!preset) return;
     $('af-imapHost').value = preset[2];
-    $('af-imapPort').value = 993;
+    $('af-imapPort').value = preset[6] || 993;
+    $('af-imapSecurity').value = preset[7] || '';
+    $('af-smtpSecurity').value = '';
     $('af-smtpHost').value = preset[3];
     $('af-smtpPort').value = preset[4];
   }
@@ -899,14 +923,15 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
   // ---- Signing in to a mailbox ----
 
   const ERROR_TEXT = {
-    MAIL_AUTH_FAILED: '邮件服务器拒绝了这个密码。请确认用的是应用专用密码（或授权码），并且已开启 IMAP。',
-    UNSUPPORTED_MAIL_SERVER: '密码正确，但这个服务器不支持移动邮件（MOVE 和 UIDPLUS），目前还不能使用。',
+    MAIL_AUTH_FAILED: '邮件服务器拒绝了登录。请确认已开启 IMAP；用密码时，确认用的是应用专用密码（或授权码）。',
+    UNTRUSTED_CERTIFICATE: '服务器的证书不受信任，没有登录。如果是自建服务器或 Proton Bridge，请把它的证书粘贴到「额外信任的证书」；否则请检查服务器名是否填对。',
+    UNSUPPORTED_MAIL_SERVER: '这个邮件服务器不支持这种登录方式。',
     WRONG_MAILBOX: '登录的不是这个账户填写的邮箱，没有保存。',
     SIGN_IN_EXPIRED: '登录已超时，没有保存。请重新开始。',
     SIGN_IN_UNREACHABLE: '连不上登录服务，没有保存。请检查服务器的网络。',
     INVALID_GOOGLE_CLIENT: '这不是可用的 OAuth 客户端文件。请从 Google Cloud 下载「桌面应用」类型的 client_secret JSON 文件。',
     MISSING_GOOGLE_CLIENT: '这个账户还没有保存 OAuth 客户端，请先提供 JSON 文件。',
-    INVALID_GOOGLE_ANSWER: '这不是本次登录的地址。请复制浏览器地址栏里的完整地址，要包含 code= 和 state=。',
+    INVALID_SIGN_IN_ANSWER: '这不是本次登录的地址。请复制浏览器地址栏里的完整地址，要包含 code= 和 state=。',
     GMAIL_NOT_GRANTED: '没有授予 Gmail 权限，没有保存。请重新开始，并在 Google 的页面上勾选 Gmail 权限。',
     CERTIFICATE_CHANGED: '刚才又生成了新的证书，没有做任何改动。请关闭后重新打开，登记现在显示的证书。',
     CERTIFICATE_REFUSED: '用这个证书打不开邮箱，没有做任何改动。刚登记的证书和权限可能要等几分钟才生效。',
@@ -939,7 +964,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     $('signInTitle').textContent = '登录：' + alias + '（' + email + '）';
     $('signInOut').textContent = entry.signInStep;
     signInAlert('', 'ok');
-    ({ imap_password: showPassword, graph_delegated_oauth: showMicrosoft, gmail_oauth: showGoogle, graph_app_cert: showCertificate })[provider](entry);
+    ({ imap_password: showPassword, imap_oauth: showMail, graph_delegated_oauth: showMicrosoft, gmail_oauth: showGoogle, graph_app_cert: showCertificate })[provider](entry);
     show($('signInModal'));
   }
 
@@ -1021,14 +1046,34 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     $('siGo').addEventListener('click', () => signInStep($('siGo'), async (current) => {
       const res = await api(current.path + '/microsoft', { method: 'POST', body: JSON.stringify({ version: entry.version }) });
       if (state.signIn !== current) return;
-      hide($('siGo'));
-      $('siCode').innerHTML =
-        '<div class="field"><label>1. 复制代码</label><div class="row"><pre id="siUserCode" style="margin:0;font-size:20px;">' + esc(res.userCode) + '</pre><button class="btn" id="siCopy">复制</button></div></div>' +
-        '<div class="field"><label>2. 打开这个页面并输入代码</label><a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="' + esc(res.verificationUri) + '">' + esc(res.verificationUri) + '</a></div>' +
-        '<p>正在等待登录，完成后这里会自动更新。代码在 ' + esc(new Date(res.expiresAt).toLocaleTimeString()) + ' 之前有效。</p>';
-      $('siCopy').addEventListener('click', (e) => copyFrom('siUserCode', e.currentTarget));
-      waitForSignIn(current, res.id, () => showMicrosoft(entry));
+      showUserCode(current, res, () => showMicrosoft(entry));
     }));
+  }
+
+  function showMail(entry) {
+    const a = entry.account;
+    $('signInBody').innerHTML =
+      '<p>用 <strong>' + esc(a.email) + '</strong> 在 <code>' + esc(new URL(a.tokenUrl).hostname) + '</code> 登录，得到的令牌只会发给 <code>' + esc(a.imapHost) + '</code> 和 <code>' + esc(a.smtpHost) + '</code>。两个服务器都接受才加密保存。</p>' + insecureNote() +
+      '<div class="field"><label for="siSecret">客户端密钥（很多服务不需要；不填则继续用上次保存的）</label><input id="siSecret" type="password" autocomplete="new-password"></div>' +
+      '<button class="btn btn-primary" id="siGo">下一步</button><div id="siCode"></div>';
+    $('siGo').addEventListener('click', () => signInStep($('siGo'), async (current) => {
+      const res = await api(current.path + '/mail', { method: 'POST', body: JSON.stringify({ version: entry.version, clientSecret: $('siSecret').value }) });
+      if (state.signIn !== current) return;
+      $('siSecret').value = '';
+      const restart = () => showMail(entry);
+      if (res.userCode) showUserCode(current, res, restart);
+      else showSignInPage(current, res, $('siCode'), '打开登录页面，用 ' + a.email + ' 登录并同意授权', restart);
+    }));
+  }
+
+  function showUserCode(current, res, restart) {
+    hide($('siGo'));
+    $('siCode').innerHTML =
+      '<div class="field"><label>1. 复制代码</label><div class="row"><pre id="siUserCode" style="margin:0;font-size:20px;">' + esc(res.userCode) + '</pre><button class="btn" id="siCopy">复制</button></div></div>' +
+      '<div class="field"><label>2. 打开这个页面并输入代码</label><a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="' + esc(res.verificationUri) + '">' + esc(res.verificationUri) + '</a></div>' +
+      '<p>正在等待登录，完成后这里会自动更新。代码在 ' + esc(new Date(res.expiresAt).toLocaleTimeString()) + ' 之前有效。</p>';
+    $('siCopy').addEventListener('click', (e) => copyFrom('siUserCode', e.currentTarget));
+    waitForSignIn(current, res.id, restart);
   }
 
   function showGoogle(entry) {
@@ -1047,19 +1092,24 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
       const res = await api(current.path + '/google', { method: 'POST', body: JSON.stringify({ version: entry.version, clientJson: $('siJson').value }) });
       if (state.signIn !== current) return;
       $('siJson').value = '';
-      $('siGoogle').innerHTML =
-        '<div class="field" style="margin-top:16px;"><label>2. 打开 Google 的页面，用 ' + esc(entry.account.email) + ' 登录并勾选 Gmail 权限</label><a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="' + esc(res.url) + '">打开 Google 登录</a></div>' +
-        '<p>' + (res.automatic
-          ? '完成后这里会自动更新。如果没有更新，请把 Google 最后跳转到的地址粘贴到下面。'
-          : '最后浏览器会打开一个以 <code>' + esc(res.redirectUri) + '</code> 开头的地址，并提示无法访问。这是正常的：请复制地址栏里的完整地址，粘贴到下面。') + '</p>' +
-        '<div class="field"><label for="siAddress">3. ' + (res.automatic ? '（仅在需要时）' : '') + '粘贴地址</label><input id="siAddress" type="text" autocomplete="off" spellcheck="false"></div>' +
-        '<button class="btn" id="siFinish">完成登录</button>';
-      $('siFinish').addEventListener('click', () => signInStep($('siFinish'), async (now) => {
-        // The result arrives through waitForSignIn
-        await api(now.path + '/google/' + res.id, { method: 'POST', body: JSON.stringify({ address: $('siAddress').value }) });
-      }));
-      waitForSignIn(current, res.id, () => showGoogle(entry));
+      showSignInPage(current, res, $('siGoogle'), '打开 Google 的页面，用 ' + entry.account.email + ' 登录并勾选 Gmail 权限', () => showGoogle(entry));
     }));
+  }
+
+  /** The page of the provider, and the address at the end of it for when the browser cannot reach this server. */
+  function showSignInPage(current, res, target, label, restart) {
+    target.innerHTML =
+      '<div class="field" style="margin-top:16px;"><label>2. ' + esc(label) + '</label><a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="' + esc(res.url) + '">打开登录页面</a></div>' +
+      '<p>' + (res.automatic
+        ? '完成后这里会自动更新。如果没有更新，请把浏览器最后跳转到的地址粘贴到下面。'
+        : '最后浏览器会打开一个以 <code>' + esc(res.redirectUri) + '</code> 开头的地址，并提示无法访问。这是正常的：请复制地址栏里的完整地址，粘贴到下面。') + '</p>' +
+      '<div class="field"><label for="siAddress">3. ' + (res.automatic ? '（仅在需要时）' : '') + '粘贴地址</label><input id="siAddress" type="text" autocomplete="off" spellcheck="false"></div>' +
+      '<button class="btn" id="siFinish">完成登录</button>';
+    $('siFinish').addEventListener('click', () => signInStep($('siFinish'), async (now) => {
+      // The result arrives through waitForSignIn
+      await api(now.path + '/sign-in/' + res.id, { method: 'POST', body: JSON.stringify({ address: $('siAddress').value }) });
+    }));
+    waitForSignIn(current, res.id, restart);
   }
 
   function showCertificate(entry) {
@@ -1336,7 +1386,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     const entry = state.editingAccount;
     const account = entry && entry.account;
     const settings = {};
-    for (const el of $('afFields').querySelectorAll('input')) {
+    for (const el of $('afFields').querySelectorAll('[data-field]')) {
       const field = el.dataset.field;
       const value = el.value.trim();
       // Only changes are sent. Clearing a setting brings back its default

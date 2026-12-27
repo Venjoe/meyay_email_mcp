@@ -12,7 +12,7 @@ export interface StoredCredential {
   refreshToken?: string;
   /** Set for IMAP accounts. */
   password?: string;
-  /** The servers that the password was entered for. Missing in entries of earlier versions. */
+  /** IMAP accounts only: the servers that the sign-in was made for. Missing in entries of earlier versions. */
   servers?: string;
   /** Set for Microsoft 365 accounts, as PEM text. A key that was imported from an earlier version can lack the certificate. */
   privateKey?: string;
@@ -25,7 +25,7 @@ export interface StoredCredential {
   /** IMAP accounts only: which of the two servers refuse the password. */
   refusedBy?: MailServer[];
   accountHint?: string;
-  /** Google only: its token endpoint requires the OAuth client's ID and secret with every refresh. */
+  /** Google requires both with every refresh. Other services may want only the secret, or none. */
   clientId?: string;
   clientSecret?: string;
   /** Google web clients only: the address registered for them. */

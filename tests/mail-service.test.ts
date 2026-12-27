@@ -500,7 +500,7 @@ test('restricted principals only see and manage policy for their own accounts', 
 test('IMAP allowlist protection needs the configured receiving server', async () => {
   const user = principal(['mail:analyze', 'mail:move', 'mail:trash']);
   const run = async (override: object) => {
-    const { db, policyStore, service } = setup('mx.mail.test; dmarc=pass', { provider: 'imap_password', ...override });
+    const { db, policyStore, service } = setup('mx.mail.test; dmarc=pass', { provider: 'imap_password', imapHost: 'i.test', ...override } as never);
     allowTrusted(policyStore);
     const { category } = await service.analyzeMessage(user, 'work', 'm-safe');
     const blocked = await service.moveMessage(user, 'work', 'm-safe', 'junk').then(() => false, rejectsWith('ALLOWLIST_PROTECTED'));

@@ -3,23 +3,29 @@ import { thumbprint } from '../auth/certificate.js';
 import type { EncryptedCredentialStore, StoredCredential } from '../auth/crypto-store.js';
 import {
   awaitDeviceCode,
+  awaitMailCode,
   finishGoogleSignIn,
-  readGoogleAnswer,
+  finishMailSignIn,
+  readBrowserAnswer,
   readGoogleClient,
   requestDeviceCode,
+  requestMailCode,
+  startBrowserSignIn,
   startGoogleSignIn,
+  type BrowserSignIn,
+  type DeviceCode,
   type GoogleClient,
-  type GoogleSignIn,
+  type MailTokens,
 } from '../auth/oauth-sign-in.js';
 import type { AccountStore, StoredAccount } from '../db/account-store.js';
 import type { AuditStore } from '../db/audit-store.js';
 import type { Connection } from '../providers/create.js';
 import { testConnection } from '../providers/create.js';
-import { ImapSession, passwordServers } from '../providers/imap-session.js';
-import { AppError, type AccountConfig, type ImapPasswordAccountConfig } from '../types.js';
+import { ImapSession, signInServers } from '../providers/imap-session.js';
+import { AppError, type AccountConfig, type ImapAccountConfig, type ImapPasswordAccountConfig } from '../types.js';
 import type { AccountAdmin } from './account-admin.js';
 
-const GOOGLE_TIMEOUT_MS = 15 * 60_000;
+const BROWSER_TIMEOUT_MS = 15 * 60_000;
 /** How long the result of a sign-in can still be asked for. */
 const KEEP_MS = 10 * 60_000;
 
@@ -37,7 +43,9 @@ interface Flow {
   expiresAt: number;
   state: SignInStatus;
   abort: AbortController;
-  google?: GoogleSignIn;
+  browser?: BrowserSignIn;
+  /** Turns the answer that the browser brought into a sign-in. */
+  finish?: (answer: { code?: string; error?: string }) => Promise<StoredCredential>;
 }
 
 type Provider<P extends AccountConfig['provider']> = Extract<AccountConfig, { provider: P }>;
@@ -60,7 +68,7 @@ export class SignIns {
   private readonly credentials: EncryptedCredentialStore | null;
   private readonly accountAdmin: (actor: string) => AccountAdmin;
   private readonly connect: (account: AccountConfig) => Connection;
-  private readonly verifyPassword: (account: ImapPasswordAccountConfig, credential: StoredCredential) => Promise<void>;
+  private readonly verifyMail: (account: ImapAccountConfig, credential: StoredCredential, accessToken?: string) => Promise<void>;
   private readonly flows = new Map<string, Flow>();
   /** Counts the sign-ins started with Microsoft, whose codes can arrive in another order. */
   private readonly started = new Map<string, number>();
@@ -71,15 +79,17 @@ export class SignIns {
     credentials: EncryptedCredentialStore | null;
     accountAdmin: (actor: string) => AccountAdmin;
     connect: (account: AccountConfig) => Connection;
-    verifyPassword?: (account: ImapPasswordAccountConfig, credential: StoredCredential) => Promise<void>;
+    verifyMail?: (account: ImapAccountConfig, credential: StoredCredential, accessToken?: string) => Promise<void>;
   }) {
     this.accounts = options.accounts;
     this.audit = options.audit;
     this.credentials = options.credentials;
     this.accountAdmin = options.accountAdmin;
     this.connect = options.connect;
-    this.verifyPassword =
-      options.verifyPassword ?? ((account, credential) => new ImapSession(account, { get: async () => credential }).verify());
+    this.verifyMail =
+      options.verifyMail ??
+      ((account, credential, token) =>
+        new ImapSession(account, { get: async () => credential }, token === undefined ? null : { getAccessToken: async () => token }).verify());
   }
 
   private store(): EncryptedCredentialStore {
@@ -107,7 +117,7 @@ export class SignIns {
   private assertUnshared(account: AccountConfig): void {
     const key = 'credentialKey' in account ? account.credentialKey : undefined;
     const app = (a: AccountConfig) =>
-      JSON.stringify([a.provider, a.email.toLowerCase(), 'clientId' in a && a.clientId, a.provider === 'imap_password' && passwordServers(a)]);
+      JSON.stringify([a.provider, a.email.toLowerCase(), 'clientId' in a && a.clientId, 'imapHost' in a && signInServers(a)]);
     const other = this.accounts.list().find(
       (a) => key && 'credentialKey' in a && a.credentialKey === key && a.alias !== account.alias && app(a) !== app(account)
     );
@@ -151,8 +161,8 @@ export class SignIns {
     // Providers display app passwords in groups separated by spaces
     const password = entered.replace(/\s+/g, '');
     if (!password) throw new AppError('MISSING_PASSWORD', 'No password entered. Nothing was saved.', 400);
-    const credential = { password, servers: passwordServers(account), accountHint: account.email, updatedAt: new Date().toISOString() };
-    await this.verifyPassword(account, credential);
+    const credential = { password, servers: signInServers(account), accountHint: account.email, updatedAt: new Date().toISOString() };
+    await this.verifyMail(account, credential);
     return credential;
   }
 
@@ -198,15 +208,15 @@ export class SignIns {
 
   // ---- Sign-ins on a page of the provider ----
 
-  private open(account: StoredAccount, operator: Operator, expiresAt: number, google?: GoogleSignIn): { id: string; flow: Flow } {
+  private open(account: StoredAccount, operator: Operator, expiresAt: number, browser?: BrowserSignIn): { id: string; flow: Flow } {
     for (const [id, other] of this.flows) {
       const isSame = other.account.config.alias === account.config.alias;
       if (isSame) other.abort.abort();
       if (isSame || Date.now() > other.expiresAt + KEEP_MS) this.flows.delete(id);
     }
-    const flow: Flow = { account, operator, expiresAt, google, state: { status: 'waiting' }, abort: new AbortController() };
-    // Google sends the browser back with its state, which finds the sign-in again
-    const id = google?.state ?? crypto.randomBytes(24).toString('base64url');
+    const flow: Flow = { account, operator, expiresAt, browser, state: { status: 'waiting' }, abort: new AbortController() };
+    // The browser comes back with this state, which finds the sign-in again
+    const id = browser?.state ?? crypto.randomBytes(24).toString('base64url');
     this.flows.set(id, flow);
     return { id, flow };
   }
@@ -247,15 +257,57 @@ export class SignIns {
   /** The code for the page of Microsoft. `finished` ends when the person has entered it, or it expired. */
   async startMicrosoft(alias: string, operator: Operator, seenVersion?: string) {
     const account = this.find(alias, 'graph_delegated_oauth', seenVersion);
-    const turn = (this.started.get(account.config.alias) ?? 0) + 1;
-    this.started.set(account.config.alias, turn);
-    const code = await requestDeviceCode(account.config);
-    if (this.started.get(account.config.alias) !== turn) {
-      throw new AppError('SIGN_IN_NOT_FOUND', 'This sign-in was replaced by a newer one.', 409);
-    }
+    return this.startWithCode(account, operator, 'microsoft', () => requestDeviceCode(account.config), (code, signal) =>
+      awaitDeviceCode(account.config, code, account.config.email, signal)
+    );
+  }
+
+  private async startWithCode(
+    account: StoredAccount,
+    operator: Operator,
+    method: string,
+    request: () => Promise<DeviceCode>,
+    wait: (code: DeviceCode, signal: AbortSignal) => Promise<StoredCredential>
+  ) {
+    const { alias } = account.config;
+    const turn = (this.started.get(alias) ?? 0) + 1;
+    this.started.set(alias, turn);
+    const code = await request();
+    if (this.started.get(alias) !== turn) throw new AppError('SIGN_IN_NOT_FOUND', 'This sign-in was replaced by a newer one.', 409);
     const { id, flow } = this.open(account, operator, code.expiresAt);
-    const finished = this.complete(flow, 'microsoft', () => awaitDeviceCode(account.config, code, account.config.email, flow.abort.signal));
+    const finished = this.complete(flow, method, () => wait(code, flow.abort.signal));
     return { id, userCode: code.userCode, verificationUri: code.verificationUri, expiresAt: new Date(code.expiresAt).toISOString(), finished };
+  }
+
+  /**
+   * Signs in to an IMAP account with tokens: with a code if the service offers that, else on its page. Without
+   * `clientSecret` it uses the one of the previous sign-in; many services need none.
+   */
+  async startMail(alias: string, operator: Operator, options: { clientSecret?: string; redirectUri: string; seenVersion?: string }) {
+    const account = this.find(alias, 'imap_oauth', options.seenVersion);
+    const { config } = account;
+    const servers = signInServers(config);
+    const stored = await this.store().get(config.credentialKey);
+    const clientSecret = options.clientSecret?.trim() || (stored?.servers === servers ? stored.clientSecret : undefined);
+    const check = async ({ accessToken, refreshToken }: MailTokens): Promise<StoredCredential> => {
+      const credential = { refreshToken, ...(clientSecret && { clientSecret }), servers, accountHint: config.email, updatedAt: new Date().toISOString() };
+      await this.verifyMail(config, credential, accessToken);
+      return credential;
+    };
+    if (config.deviceUrl) {
+      return this.startWithCode(account, operator, 'oauth', () => requestMailCode(config, clientSecret), async (code, signal) =>
+        check(await awaitMailCode(config, clientSecret, code, signal))
+      );
+    }
+    const client = { clientId: config.clientId, clientSecret };
+    const browser = startBrowserSignIn(config.authorizeUrl!, client, config.scopes, config.email, options.redirectUri);
+    return this.startInBrowser(account, operator, browser, async (answer) => check(await finishMailSignIn(config, browser, answer)));
+  }
+
+  private startInBrowser(account: StoredAccount, operator: Operator, browser: BrowserSignIn, finish: Flow['finish']) {
+    const { id, flow } = this.open(account, operator, Date.now() + BROWSER_TIMEOUT_MS, browser);
+    flow.finish = finish;
+    return { id, url: browser.url, redirectUri: browser.redirectUri };
   }
 
   /** The page of Google. Without `clientJson` it uses the OAuth client of the previous sign-in. */
@@ -271,20 +323,20 @@ export class SignIns {
       }
       client = { clientId: stored.clientId, clientSecret: stored.clientSecret, redirectUri: stored.redirectUri };
     }
-    const google = startGoogleSignIn(client, account.config.email, options.redirectUri);
-    const { id } = this.open(account, operator, Date.now() + GOOGLE_TIMEOUT_MS, google);
-    return { id, url: google.url, redirectUri: google.redirectUri };
+    const { email } = account.config;
+    const browser = startGoogleSignIn(client, email, options.redirectUri);
+    return this.startInBrowser(account, operator, browser, (answer) => finishGoogleSignIn(browser, answer, email));
   }
 
-  /** `address` is where Google sent the browser. The state in it is a secret of this sign-in. */
-  async finishGoogle(id: string, address: string): Promise<SignInStatus> {
+  /** `address` is where the browser was sent. The state in it is a secret of this sign-in. */
+  async finishInBrowser(id: string, address: string): Promise<SignInStatus> {
     const flow = this.flows.get(id);
-    if (!flow?.google) throw new AppError('SIGN_IN_NOT_FOUND', 'This sign-in is unknown or was replaced by a newer one. Start again.', 404);
-    const { google, account } = flow;
-    const answer = readGoogleAnswer(google, address);
+    if (!flow?.browser || !flow.finish) throw new AppError('SIGN_IN_NOT_FOUND', 'This sign-in is unknown or was replaced by a newer one. Start again.', 404);
+    const { browser, finish, account } = flow;
+    const answer = readBrowserAnswer(browser, address);
     if (flow.state.status === 'waiting' && Date.now() <= flow.expiresAt) {
       flow.state = { status: 'checking' };
-      await this.complete(flow, 'google', () => finishGoogleSignIn(google, answer, account.config.email));
+      await this.complete(flow, account.config.provider === 'gmail_oauth' ? 'google' : 'oauth', () => finish(answer));
     }
     return this.status(account.config.alias, id);
   }

@@ -57,11 +57,11 @@ const FOLDERS: Array<[path: string, specialUse?: string]> = [
   ['Work/Bills'],
 ];
 
-function fakeMailbox(t: TestContext, { extraFolders = [], ...options }: { scanBudgetMs?: number; extraFolders?: typeof FOLDERS } = {}) {
+function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 'UIDPLUS'], ...options }: { scanBudgetMs?: number; extraFolders?: typeof FOLDERS; extensions?: string[] } = {}) {
   const allFolders = [...FOLDERS, ...extraFolders];
   t.mock.method(console, 'error', () => {});
   const folders = new Map(allFolders.map(([path]) => [path, [] as Stored[]]));
-  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
+  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
   const searches: SearchObject[] = [];
   const outgoing: Array<{ envelope: SmtpEnvelope; message: string }> = [];
   const add = (path: string, raw: string, flags: string[] = [], date = new Date('2026-12-20T10:00:00Z')) => {
@@ -75,12 +75,27 @@ function fakeMailbox(t: TestContext, { extraFolders = [], ...options }: { scanBu
     return folders.get(open)!.filter((m) => uids.includes(m.uid));
   };
   const setFlags = (change: 'add' | 'delete') => async (range: unknown, flags: string[]) => {
+    if (state.refuseFlags) return false;
     for (const m of pick(String(range))) flags.forEach((f) => m.flags[change](f));
     return true;
   };
 
+  const hasUidPlus = extensions.includes('UIDPLUS');
+  const transfer = (range: string, destination: string, isMove: boolean) => {
+    if (state.refuseMoves) return false;
+    const [m] = pick(range);
+    const from = folders.get(open)!;
+    if (isMove) from.splice(from.indexOf(m!), 1);
+    const uid = state.nextUid++;
+    folders.get(destination)!.push({ ...m!, flags: new Set(m!.flags), uid });
+    const map = { path: open, destination };
+    return hasUidPlus ? { ...map, uidValidity: state.uidValidity, uidMap: new Map([[m!.uid, uid]]) } : map;
+  };
+
   const client = {
     usable: true,
+    capabilities: new Map(extensions.map((name) => [name, true])),
+    enabled: new Set(),
     mailbox: false,
     noop: async () => {},
     list: async () =>
@@ -102,6 +117,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], ...options }: { scanBu
       const messageId = query.header?.['Message-ID'];
       return folders
         .get(open)!
+        .filter((m) => !('deleted' in query) || Boolean(query.deleted) === m.flags.has('\\Deleted'))
         .filter((m) => m.uid <= max && (!('seen' in query) || Boolean(query.seen) === m.flags.has('\\Seen')))
         .filter((m) => !messageId || m.raw.includes(`Message-ID: ${String(messageId)}`))
         .map((m) => m.uid);
@@ -119,16 +135,17 @@ function fakeMailbox(t: TestContext, { extraFolders = [], ...options }: { scanBu
       }),
     append: async (path: string, content: Buffer, flags: string[]) => {
       add(path, content.toString('utf8'), flags);
-      return { destination: path, uid: state.nextUid - 1, uidValidity: state.uidValidity };
+      return hasUidPlus ? { destination: path, uid: state.nextUid - 1, uidValidity: state.uidValidity } : { destination: path };
     },
-    messageMove: async (range: string, destination: string) => {
-      if (state.refuseMoves) return false;
-      const [m] = pick(range);
-      const from = folders.get(open)!;
-      from.splice(from.indexOf(m!), 1);
-      const uid = state.nextUid++;
-      folders.get(destination)!.push({ ...m!, uid });
-      return { path: open, destination, uidValidity: state.uidValidity, uidMap: new Map([[m!.uid, uid]]) };
+    status: async (path: string) => ({ path, uidNext: state.nextUid }),
+    messageMove: async (range: string, destination: string) => transfer(range, destination, true),
+    messageCopy: async (range: string, destination: string) => transfer(range, destination, false),
+    // As a server does it: without UIDPLUS this removes everything that is marked
+    messageDelete: async (range: string) => {
+      for (const m of hasUidPlus ? pick(range) : folders.get(open)!.filter((other) => other.flags.has('\\Deleted'))) {
+        folders.get(open)!.splice(folders.get(open)!.indexOf(m), 1);
+      }
+      return true;
     },
     messageFlagsAdd: setFlags('add'),
     messageFlagsRemove: setFlags('delete'),
@@ -445,4 +462,51 @@ test('a file name encoded many times over is decoded only so far, and then stays
   assert.match(draft.attachments[0]!.name, /^=_UTF-8/);
   const saved = await provider.updateDraft(draft.draftId, {}, true);
   assert.equal(saved.attachments[0]!.name, draft.attachments[0]!.name);
+});
+
+for (const extensions of [['UIDPLUS'], ['MOVE'], []]) {
+  test(`moving and drafts work with only [${extensions}]`, async (t) => {
+    const { provider, folders, add } = fakeMailbox(t, { extensions });
+    const id = add('INBOX', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
+    // Another copy that was there before is not mistaken for the moved message
+    add('Archive', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
+    const moved = await provider.moveMessage(id, 'archive');
+    assert.equal((await provider.getMessage(moved.newMessageId, {})).subject, 'one');
+    assert.deepEqual([folders.get('INBOX')!.length, folders.get('Archive')!.length], [0, 2]);
+    await assert.rejects(provider.getMessage(id, {}), hasCode('MESSAGE_NOT_FOUND'));
+    const back = await provider.moveMessage(moved.newMessageId, 'INBOX');
+    assert.equal((await provider.getMessage(back.newMessageId, {})).subject, 'one');
+
+    const draft = await provider.createDraft({ to: ['a@x.test'], subject: 's', body: 'b', bodyType: 'text' }, false);
+    const updated = await provider.updateDraft(draft.draftId, { body: 'c' }, false);
+    assert.equal(folders.get('Draft')!.length, 1);
+    await provider.sendDraft(updated.draftId);
+    assert.deepEqual([folders.get('Draft')!.length, folders.get('Sent')!.length, folders.get('Trash')!.length], [0, 1, 2]);
+    // Without a Message-ID the new ID is unknown, which is no failure
+    const nameless = await provider.moveMessage(add('INBOX', mail({ Subject: 'two' })), 'archive');
+    assert.equal(nameless.newMessageId === '', !extensions.includes('UIDPLUS'));
+  });
+}
+
+test('without MOVE and UIDPLUS, messages that another program has marked as deleted stay', async (t) => {
+  const { provider, folders, add } = fakeMailbox(t, { extensions: [] });
+  add('INBOX', mail({ Subject: 'marked' }), ['\\Deleted']);
+  const id = add('INBOX', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
+  const moved = await provider.moveMessage(id, 'archive');
+  assert.equal((await provider.getMessage(moved.newMessageId, {})).subject, 'one');
+  assert.deepEqual(folders.get('INBOX')!.map((m) => m.flags.has('\\Deleted')), [true, true]);
+  // What stays behind counts as gone
+  await assert.rejects(provider.getMessage(id, {}), hasCode('MESSAGE_NOT_FOUND'));
+});
+
+test('a copy whose original cannot be removed is reported', async (t) => {
+  const { provider, folders, state, add } = fakeMailbox(t, { extensions: ['UIDPLUS'] });
+  const id = add('INBOX', mail({ Subject: 'one' }));
+  state.refuseFlags = true;
+  await assert.rejects(provider.moveMessage(id, 'archive'), hasCode('MOVE_INCOMPLETE'));
+  assert.equal(folders.get('INBOX')!.length, 1);
+  // Nothing is removed if there is no copy
+  Object.assign(state, { refuseFlags: false, refuseMoves: true });
+  await assert.rejects(provider.moveMessage(id, 'archive'), hasCode('IMAP_ERROR'));
+  assert.equal(folders.get('INBOX')![0]!.flags.has('\\Deleted'), false);
 });

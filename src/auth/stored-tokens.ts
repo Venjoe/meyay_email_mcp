@@ -1,18 +1,29 @@
-import { AppError, type GmailOAuthAccountConfig, type Readiness } from '../types.js';
+import { AppError, type GmailOAuthAccountConfig, type ImapOAuthAccountConfig, type Readiness } from '../types.js';
 import type { EncryptedCredentialStore, StoredCredential } from './crypto-store.js';
 import { signInHint, type AccessTokenProvider } from './graph-auth.js';
 import { isRefused } from './oauth-sign-in.js';
 
-const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+/** Where the tokens of an account come from. */
+interface TokenService {
+  name: string;
+  tokenUrl: string;
+  /** Missing if the client is in the encrypted store. */
+  clientId?: string;
+  scopes?: string[];
+  /** The servers that the stored sign-in is for, if they are settings of the account. */
+  servers?: string;
+}
 
-/** Gmail OAuth2 user credentials. The refresh token and OAuth client live in the encrypted store. */
-export class GoogleOAuthTokenProvider implements AccessTokenProvider {
-  private readonly config: GmailOAuthAccountConfig;
+/** OAuth2 access tokens for one mailbox. The refresh token and the client secret live in the encrypted store. */
+class StoredTokenProvider implements AccessTokenProvider {
+  private readonly config: Pick<GmailOAuthAccountConfig, 'alias' | 'email' | 'credentialKey'>;
+  private readonly service: TokenService;
   private readonly store: EncryptedCredentialStore | null;
   private cachedToken: { accessToken: string; expiresAtMs: number } | null = null;
 
-  constructor(config: GmailOAuthAccountConfig, store: EncryptedCredentialStore | null) {
+  constructor(config: StoredTokenProvider['config'], service: TokenService, store: EncryptedCredentialStore | null) {
     this.config = config;
+    this.service = service;
     this.store = store;
   }
 
@@ -27,9 +38,9 @@ export class GoogleOAuthTokenProvider implements AccessTokenProvider {
       };
     }
     if (this.store.peek(this.config.credentialKey)?.refusedAt) {
-      return { ok: false, expired: true, detail: `Google no longer accepts the stored sign-in. ${signInHint(this.config.alias)}` };
+      return { ok: false, expired: true, detail: `${this.service.name} no longer accepts the stored sign-in. ${signInHint(this.config.alias)}` };
     }
-    return { ok: true, detail: 'Google OAuth2 refresh token present (encrypted)' };
+    return { ok: true, detail: 'OAuth2 refresh token present (encrypted)' };
   }
 
   private freshToken(): string | null {
@@ -40,26 +51,30 @@ export class GoogleOAuthTokenProvider implements AccessTokenProvider {
 
   private assertUsable(
     credential: StoredCredential | null
-  ): asserts credential is StoredCredential & { refreshToken: string; clientId: string; clientSecret: string } {
+  ): asserts credential is StoredCredential & { refreshToken: string } {
     const { alias, email } = this.config;
-    if (!credential?.refreshToken || !credential.clientId || !credential.clientSecret) {
-      throw new AppError('MISSING_REFRESH_TOKEN', `No Google authorization found for '${alias}'. ${signInHint(alias)}`, 503);
+    const { name, clientId, servers } = this.service;
+    const hasClient = clientId !== undefined || (credential?.clientId && credential.clientSecret);
+    if (!credential?.refreshToken || !hasClient || credential.servers !== servers) {
+      throw new AppError('MISSING_REFRESH_TOKEN', `No ${name} authorization found for '${alias}'. ${signInHint(alias)}`, 503);
     }
     // The API acts on whichever mailbox authorized the token, so it must be the configured one
     if (credential.accountHint?.toLowerCase() !== email.toLowerCase()) {
       throw new AppError(
         'CREDENTIAL_ACCOUNT_MISMATCH',
-        `The stored Google authorization for '${alias}' belongs to a different mailbox. ${signInHint(alias)}`,
+        `The stored ${name} authorization for '${alias}' belongs to a different mailbox. ${signInHint(alias)}`,
         503
       );
     }
   }
 
-  async getAccessToken(): Promise<string> {
+  /** `renew` asks for another token, because the last one was not accepted. */
+  async getAccessToken(renew = false): Promise<string> {
+    if (renew) this.cachedToken = null;
     const cached = this.freshToken();
     if (cached) return cached;
     if (!this.store) {
-      throw new AppError('MISSING_MASTER_KEY', 'CREDENTIALS_MASTER_KEY must be set to use Gmail accounts.', 500);
+      throw new AppError('MISSING_MASTER_KEY', 'CREDENTIALS_MASTER_KEY must be set to use OAuth accounts.', 500);
     }
 
     const result = await this.store.update<string | AppError>(this.config.credentialKey, async (current) => {
@@ -68,14 +83,17 @@ export class GoogleOAuthTokenProvider implements AccessTokenProvider {
       if (refreshed) return { result: refreshed };
       this.assertUsable(current);
 
-      const res = await fetch(TOKEN_URL, {
+      const { name, tokenUrl, clientId, scopes } = this.service;
+      const secret = current.clientSecret;
+      const res = await fetch(tokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
-          client_id: current.clientId,
-          client_secret: current.clientSecret,
+          client_id: clientId ?? current.clientId!,
+          ...(secret && { client_secret: secret }),
           grant_type: 'refresh_token',
           refresh_token: current.refreshToken,
+          ...(scopes && { scope: scopes.join(' ') }),
         }).toString(),
       });
       const payload = (await res.json().catch(() => ({}))) as {
@@ -90,7 +108,7 @@ export class GoogleOAuthTokenProvider implements AccessTokenProvider {
         const hint = refused ? ` The authorization expired or was revoked. ${signInHint(this.config.alias)}` : '';
         const error = new AppError(
           'OAUTH_REFRESH_FAILED',
-          `Google token refresh failed for '${this.config.alias}': ${payload.error ?? res.status} ${payload.error_description ?? ''}`.trim() +
+          `${name} token refresh failed for '${this.config.alias}': ${payload.error ?? res.status} ${payload.error_description ?? ''}`.trim() +
             hint,
           502
         );
@@ -112,5 +130,20 @@ export class GoogleOAuthTokenProvider implements AccessTokenProvider {
     });
     if (result instanceof AppError) throw result;
     return result;
+  }
+}
+
+/** Gmail OAuth2 user credentials. The OAuth client is in the encrypted store too. */
+export class GoogleOAuthTokenProvider extends StoredTokenProvider {
+  constructor(config: GmailOAuthAccountConfig, store: EncryptedCredentialStore | null) {
+    super(config, { name: 'Google', tokenUrl: 'https://oauth2.googleapis.com/token' }, store);
+  }
+}
+
+/** Access tokens for IMAP and SMTP. `servers` binds the sign-in to the servers that it was made for. */
+export class ImapOAuthTokenProvider extends StoredTokenProvider {
+  constructor(config: ImapOAuthAccountConfig, servers: string, store: EncryptedCredentialStore | null) {
+    const { tokenUrl, clientId, scopes } = config;
+    super(config, { name: new URL(tokenUrl).hostname, tokenUrl, clientId, scopes, servers }, store);
   }
 }

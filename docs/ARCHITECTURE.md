@@ -31,7 +31,7 @@ AI Agents / Bots (Tailscale / Private LAN)
   │     └── one app registration per tenant
   ├── Hotmail MSA (Delegated OAuth2, /me)
   ├── Gmail (OAuth2 desktop client, /users/me)
-  └── IMAP + SMTP over TLS (app password, e.g. Yahoo)
+  └── IMAP + SMTP over TLS (app password or OAuth token, e.g. Yahoo)
 ```
 
 ---
@@ -46,7 +46,8 @@ All Microsoft mailboxes share a single `GraphMailProvider` implementation behind
 - `GmailProvider` implements the same interface over the Gmail API, so tools, scopes, policies and audit logs work unchanged. Labels stand in for folders; the audit log's `fromFolder` records the exact labels before a move so that undo is exact.
 - Gmail drafts are built as MIME by `src/providers/mime.ts`, which validates every address and strips line breaks from header values. A draft's hash includes Gmail's message ID, which changes with every edit.
 - The Graph and Gmail providers share `MailApiClient`: at most 4 concurrent requests per mailbox, retries for reads only, and failure logs without mail content.
-- `ImapProvider` covers Yahoo and other servers with `MOVE` and `UIDPLUS`. `ImapSession` keeps one connection per mailbox, runs operations one at a time, closes it after a minute without use, and repeats only reads after a lost connection.
+- `ImapProvider` covers Yahoo and other servers. Without `MOVE` it copies, then removes the original by its UID. Without `UIDPLUS` it runs `EXPUNGE` only if no other message is marked as deleted, and finds new IDs by `Message-ID`. Messages marked as deleted count as gone.
+- `src/providers/mail-tls.ts` decides between TLS and STARTTLS, which is always required, and adds the certificate of the account to the trusted ones. A stored sign-in is bound to hosts, ports, that certificate and the OAuth app (`signInServers`). `ImapSession` keeps one connection per mailbox, runs operations one at a time, closes it after a minute without use, and repeats only reads after a lost connection.
 - IMAP message IDs hold folder, UIDVALIDITY and UID, so an outdated ID is reported as not found instead of reaching another message. Stored messages never change in IMAP, so the draft ID itself is part of the draft hash.
 - SMTP sending rebuilds the message from the reviewed snapshot. Gmail drafts with alternative versions of the body, which the snapshot does not show, are rebuilt the same way.
 - A send without a clear answer (a connection lost after the hand-over, or an HTTP 5xx) gives `SEND_RESULT_UNKNOWN` with every provider: it is audited as an error, counts towards the daily limit, is never repeated, and the same content is refused (`SEND_BLOCKED`) for 7 days unless the draft's content changes. The block is stored in SQLite before the sending starts, so it also holds if the process is ended meanwhile, and for other servers that use the database. `MailService` recognizes it by a fingerprint without IDs and revisions, so moving the draft or saving it unchanged does not lift the block. Attachments count by name only, because their reported type and size change when a draft is saved; replacing a file under the same name does not lift the block either. An edit made in another program in the moment between the hash check and the sending can go out unreviewed with Gmail and Graph, because they send the draft as it is stored at that time. If the result of that send is unknown too, the draft is read again and its content blocked as well, but only if that read succeeds.
@@ -66,7 +67,7 @@ Personal Microsoft accounts do not support App-Only auth. On a headless server w
 `SignIns` serves the Web console and the CLI. A sign-in is stored only after it opened the mailbox of the account, and only if the account did not change and the person is still logged in at that moment.
 - App passwords pass through the console once, are tried on both servers, and are never returned, logged or audited. They are kept with the servers they were entered for.
 - Microsoft uses the device code flow, with the server asking for the result. Google does not offer it for Gmail, so the browser returns to a loopback address: to the console if both run on one computer, else the person pastes the address. PKCE and the random `state` make the address useless without the server.
-- `/admin/oauth/google` is the only console address without a login, because the `SameSite=Strict` cookie does not come along from Google. It accepts only the `state` of a waiting sign-in.
+- `/admin/oauth/callback` is the only console address without a login, because the `SameSite=Strict` cookie does not come along from Google. It accepts only the `state` of a waiting sign-in.
 - A sign-in that the provider refuses is marked (`refusedAt`) in the credential store, so all processes and the console know, and the mark goes away with the next success.
 - Sign-ins are limited to 10 per minute, and the console page allows only its own script (Content Security Policy).
 
@@ -98,7 +99,7 @@ Accounts are in SQLite, without any secret. Every request reads them again, so c
 - `src/auth/crypto-store.ts` — AES-256-GCM encrypted store with atomic writes and mutex.
 - `src/auth/file-lock.ts` — lock (`credentials.enc.lock`) that keeps the server and the CLI from overwriting each other's changes.
 - `src/auth/oauth-sign-in.ts` — The sign-in with Microsoft (device code) and Google (authorization code with PKCE).
-- `src/auth/google-auth.ts` — Gmail OAuth2 token refresh, bound to the configured mailbox.
+- `src/auth/stored-tokens.ts` — Gmail OAuth2 token refresh, bound to the configured mailbox.
 - `src/auth/certificate.ts` — Creates and reads the certificates of app-only accounts; the private keys are kept in the encrypted store.
 - `src/auth/graph-auth.ts` — MSAL App-Only certificate provider + MSA delegated OAuth2 provider.
 - `src/db/` — `node:sqlite` schema initialization, `AccountStore`, `PolicyStore`, `AuditStore`, `DraftStore`.

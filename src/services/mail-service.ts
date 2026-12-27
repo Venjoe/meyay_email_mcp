@@ -50,7 +50,7 @@ export interface SendResult {
 
 /** Which server's authentication results to trust. Any IMAP server may pass on forged ones. */
 function authservIdOf(config: AccountConfig): string | null | undefined {
-  return config.provider === 'imap_password' ? (config.trustedAuthservId ?? null) : undefined;
+  return 'imapHost' in config ? (config.trustedAuthservId ?? null) : undefined;
 }
 
 export class MailService {

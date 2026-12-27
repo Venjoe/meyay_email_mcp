@@ -1,11 +1,11 @@
 import type { EncryptedCredentialStore } from '../auth/crypto-store.js';
-import { GoogleOAuthTokenProvider } from '../auth/google-auth.js';
+import { GoogleOAuthTokenProvider, ImapOAuthTokenProvider } from '../auth/stored-tokens.js';
 import { GraphAppCertTokenProvider, GraphDelegatedOAuthTokenProvider } from '../auth/graph-auth.js';
 import type { AccountConfig, Readiness, ServerConfig } from '../types.js';
 import { GmailProvider } from './gmail-provider.js';
 import { GraphMailProvider } from './graph-provider.js';
 import { ImapProvider } from './imap-provider.js';
-import { ImapSession, checkImapReadiness } from './imap-session.js';
+import { ImapSession, checkImapReadiness, signInServers } from './imap-session.js';
 import type { MailProvider } from './mail-provider.js';
 
 export interface Connection {
@@ -24,6 +24,13 @@ export function createConnection(
     return {
       provider: new ImapProvider(account, new ImapSession(account, credentialStore), { defaultMaxChars }),
       checkReadiness: () => checkImapReadiness(account, credentialStore),
+    };
+  }
+  if (account.provider === 'imap_oauth') {
+    const tokens = new ImapOAuthTokenProvider(account, signInServers(account), credentialStore);
+    return {
+      provider: new ImapProvider(account, new ImapSession(account, credentialStore, tokens), { defaultMaxChars }),
+      checkReadiness: () => tokens.checkReadiness(),
     };
   }
   if (account.provider === 'gmail_oauth') {

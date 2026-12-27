@@ -78,7 +78,7 @@ docker compose up -d --build
 
 ### Mailboxes
 
-Mailboxes are added, changed and removed while the server runs; no restart is needed. The Web console has a tab for this (**邮箱账户**), which also signs in to every type of mailbox, and the CLI does the same with `account sign-in`, or for Microsoft 365 certificates with `m365-account` (section 4). A sign-in is stored only after it opened the right mailbox. If a provider later refuses it, the console shows a warning and `/health` reports the account as not ready until somebody signs in again. When the IMAP or SMTP server of an account changes, its app password is deleted and has to be entered again. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
+Mailboxes are added, changed and removed while the server runs; no restart is needed. The Web console has a tab for this (**邮箱账户**), which also signs in to every type of mailbox, and the CLI does the same with `account sign-in`, or for Microsoft 365 certificates with `m365-account` (section 4). A sign-in is stored only after it opened the right mailbox. If a provider later refuses it, the console shows a warning and `/health` reports the account as not ready until somebody signs in again. When the IMAP or SMTP server of an account, its trusted certificate or its OAuth app changes, the stored sign-in is deleted and has to be made again. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
 
 ```bash
 docker compose exec meyay-email-mcp meyay-email-mcp account list
@@ -161,7 +161,7 @@ Follow [`scripts/setup-gmail-notes.md`](../scripts/setup-gmail-notes.md) to crea
 
 ### 5.4 Yahoo and other IMAP mailboxes (optional)
 
-Follow [`scripts/setup-imap-notes.md`](../scripts/setup-imap-notes.md) to create an app password, add the account and store the password encrypted.
+Follow [`scripts/setup-imap-notes.md`](../scripts/setup-imap-notes.md) to create an app password, add the account and store the password encrypted. It also covers OAuth, your own mail server and Proton Bridge.
 
 ---
 
@@ -329,7 +329,7 @@ Print it again after moving the installation or changing the Node.js version, be
 
 ### What to back up
 - `./data/email-mcp.db` (SQLite accounts, API keys, allowlist/blocklist + audit logs) — use `sqlite3 data/email-mcp.db ".backup /backup/email-mcp.db"`
-- `./data/credentials.enc` (encrypted Hotmail refresh token, Gmail refresh token and OAuth client, IMAP app passwords, private keys of Microsoft 365 accounts)
+- `./data/credentials.enc` (encrypted Hotmail refresh token, Gmail refresh token and OAuth client, IMAP app passwords and OAuth tokens, private keys of Microsoft 365 accounts)
 - `.env` (contains `CREDENTIALS_MASTER_KEY`)
 
 ### Rotating a compromised client token

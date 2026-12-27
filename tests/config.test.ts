@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { loadConfig, readAccountsFile } from '../src/config.js';
+import { createCertificate } from '../src/auth/certificate.js';
+import { loadConfig, parseAccount, readAccountsFile } from '../src/config.js';
 
 test('the example clients file loads, and no insecure defaults are applied', () => {
   const config = loadConfig({
@@ -50,6 +51,17 @@ test('IMAP accounts accept a trusted receiving server', () => {
   assert.equal((load() as { trustedAuthservId?: string }).trustedAuthservId, undefined);
   for (const bad of ['', '*.mail.test', 'mail..test', 'mail.test; x']) assert.throws(() => load(bad), bad);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a trusted certificate is checked and never quoted', () => {
+  const { certificate, privateKey } = createCertificate('mail', 2);
+  const parse = (tlsCertificate: string) =>
+    parseAccount({ alias: 'a', email: 'me@x.test', displayName: 'a', provider: 'imap_password', imapHost: 'i', smtpHost: 's', credentialKey: 'a', tlsCertificate });
+  const { tlsCertificate } = parse(`Bridge\r\n${certificate.replaceAll('\n', '\r\n')}\r\n${certificate}`) as { tlsCertificate?: string };
+  assert.equal(tlsCertificate, `${certificate.trim()}\n${certificate.trim()}`);
+  for (const bad of ['', 'cert.pem', privateKey, `${certificate}${privateKey}`, certificate.replace(/M/g, 'A')]) {
+    assert.throws(() => parse(bad), (err: Error) => /tlsCertificate: must be the public/.test(err.message) && !err.message.includes(privateKey.slice(40, 80)));
+  }
 });
 
 test('a malformed (non-placeholder) token hash is still rejected', () => {

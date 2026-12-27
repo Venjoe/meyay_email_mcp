@@ -15,7 +15,8 @@ import { AuditStore } from '../src/db/audit-store.js';
 import { openDatabase } from '../src/db/database.js';
 import { createHttpApp } from '../src/http/app.js';
 import { createConnection } from '../src/providers/create.js';
-import { ImapSession } from '../src/providers/imap-session.js';
+import { ImapOAuthTokenProvider } from '../src/auth/stored-tokens.js';
+import { ImapSession, signInServers } from '../src/providers/imap-session.js';
 import { AccountAdmin } from '../src/services/account-admin.js';
 import { AccountRegistry } from '../src/services/account-registry.js';
 import { SignIns } from '../src/services/sign-in.js';
@@ -41,9 +42,15 @@ async function setup(t: TestContext) {
     ...createConnection(account, credentials, { gmailBaseUrl: 'https://g.test', graphBaseUrl: 'https://m.test', defaultMaxMessageChars: 1000 }),
     provider: { healthCheck: async () => (mailbox.opened.push(account), { ok: mailbox.ok, detail: 'AADSTS700027' }) } as never,
   });
+  /** What the mail servers were given, and whether they accept it. */
+  const mailServers = { accept: true, tokens: [] as string[] };
   const signIns = new SignIns({
     accounts, audit: auditStore, credentials, accountAdmin, connect,
-    verifyPassword: async (_account, { password }) => {
+    verifyMail: async (account, { password }, accessToken) => {
+      if (account.provider === 'imap_oauth') {
+        mailServers.tokens.push(accessToken!);
+        if (mailServers.accept) return;
+      }
       if (password !== SECRET) throw new AppError('MAIL_AUTH_FAILED', 'refused', 502);
     },
   });
@@ -77,7 +84,7 @@ async function setup(t: TestContext) {
   await login();
   const version = (alias: string) => accounts.getStored(alias).version;
   const actions = () => auditStore.list({ account: 'admin', limit: 50 }).filter((log) => log.action === 'admin_store_sign_in');
-  return { dir, accounts, adminStore, credentials, signIns, mailbox, origin, realFetch, call, version, actions, accountAdmin };
+  return { dir, accounts, adminStore, mailServers, credentials, signIns, mailbox, origin, realFetch, call, version, actions, accountAdmin };
 }
 
 const settled = async (call: () => Promise<Reply>) => {
@@ -177,17 +184,17 @@ test('a refused app password is marked, until it works or another one is entered
   const account = accountAdmin('test').add({ alias: 'work', provider: 'imap_password', email: 'w@x.test', imapHost: '127.0.0.1', smtpHost: 'x.test' }) as ImapPasswordAccountConfig;
   assert.equal(accounts.list().length, 1);
   await credentials.set('work', { password: 'p', accountHint: 'w@x.test', updatedAt: '' });
-  const session = new ImapSession(account, credentials) as unknown as { password(): Promise<string>; rejectPassword(p: string, server: string): Promise<Error>; mark(p: string, server: string, refused: boolean): Promise<void> };
-  await session.password();
-  assert.match((await session.rejectPassword('p', 'smtp')).message, /account sign-in work/);
+  const session = new ImapSession(account, credentials) as unknown as { login(): Promise<object>; mark(login: object, server: string, refused: boolean): Promise<void> };
+  const login = await session.login();
+  await session.mark(login, 'smtp', true);
   assert.ok((await credentials.get('work'))!.refusedAt);
   // Reading mail still works, but sending does not
-  await session.mark('p', 'imap', false);
+  await session.mark(login, 'imap', false);
   assert.ok((await credentials.get('work'))!.refusedAt);
-  await session.mark('p', 'smtp', false);
+  await session.mark(login, 'smtp', false);
   assert.equal((await credentials.get('work'))!.refusedAt, undefined);
   await credentials.set('work', { password: 'new', accountHint: 'w@x.test', updatedAt: '' });
-  await session.mark('p', 'imap', true);
+  await session.mark(login, 'imap', true);
   assert.equal((await credentials.get('work'))!.refusedAt, undefined);
 });
 
@@ -268,7 +275,7 @@ test('Google: the browser comes back by itself or with a pasted address', async 
 
   const first = (await start(clientJson)).body;
   const url = new URL(first.url);
-  const redirect = `${origin}/admin/oauth/google`;
+  const redirect = `${origin}/admin/oauth/callback`;
   assert.deepEqual([url.origin, url.searchParams.get('redirect_uri'), first.automatic], ['https://accounts.google.com', redirect, true]);
   assert.doesNotMatch(JSON.stringify(first), /csecret/);
   // Without the state of this sign-in nothing happens, and it can still be finished
@@ -290,8 +297,8 @@ test('Google: the browser comes back by itself or with a pasted address', async 
   // Again with the stored client, but with another mailbox, without the permission, or refused
   const again = async (query: string) => {
     const { id } = (await start()).body;
-    assert.equal((await call('POST', `/accounts/gmail/google/${id}`, { address: 'http://127.0.0.1:1/?code=c&state=other' })).body.code, 'INVALID_GOOGLE_ANSWER');
-    return (await call('POST', `/accounts/gmail/google/${id}`, { address: ` http://127.0.0.1:1/?state=${id}&${query} ` })).body;
+    assert.equal((await call('POST', `/accounts/gmail/sign-in/${id}`, { address: 'http://127.0.0.1:1/?code=c&state=other' })).body.code, 'INVALID_SIGN_IN_ANSWER');
+    return (await call('POST', `/accounts/gmail/sign-in/${id}`, { address: ` http://127.0.0.1:1/?state=${id}&${query} ` })).body;
   };
   emailAddress = 'other@gmail.test';
   assert.equal((await again('code=c')).code, 'WRONG_MAILBOX');
@@ -325,7 +332,7 @@ test('a sign-in that was cancelled, replaced or would hit another mailbox stores
   for (const giveUp of [(id: string) => signIns.cancel('gmail', id), () => signIns.startGoogle('gmail', operator, options)]) {
     const { id } = await signIns.startGoogle('gmail', operator, options);
     const isAsked = new Promise<void>((resolve) => (asked = resolve));
-    const finished = signIns.finishGoogle(id, `http://127.0.0.1:1/?code=c&state=${id}`);
+    const finished = signIns.finishInBrowser(id, `http://127.0.0.1:1/?code=c&state=${id}`);
     await isAsked;
     await giveUp(id);
     release();
@@ -426,4 +433,69 @@ test('the console page allows only its own script, and wrong passwords lock its 
   const statuses = [];
   for (let i = 0; i < 6; i += 1) statuses.push((await change()).status);
   assert.deepEqual(statuses, [403, 403, 403, 403, 403, 429]);
+});
+
+test('IMAP with OAuth: a code or a page, and only what both mail servers accept is stored', async (t) => {
+  const { call, accounts, credentials, version, accountAdmin, mailServers, realFetch, origin, dir } = await setup(t);
+  const realTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', ((fn: () => void, ms: number, ...args: []) => realTimeout(fn, Math.min(ms, 5), ...args)) as never);
+  const sent: Array<[string, URLSearchParams]> = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const form = new URLSearchParams(String(init.body));
+    sent.push([url, form]);
+    if (url === 'https://id.x.test/device') {
+      return Response.json({ user_code: 'WXYZ', device_code: 'dev', verification_uri: 'https://id.x.test/go', interval: 5, expires_in: 900 });
+    }
+    return Response.json({ access_token: `at-${sent.length}`, refresh_token: 'rt', expires_in: 3600 });
+  });
+  const settings = {
+    email: 'me@x.test', imapHost: 'imap.x.test', smtpHost: 'smtp.x.test', clientId: 'my_app', scopes: 'mail offline_access',
+    tokenUrl: 'https://id.x.test/token', deviceUrl: 'https://id.x.test/device',
+  };
+  const add = (change: object) => call('POST', '/accounts', { alias: 'own', provider: 'imap_oauth', settings: { ...settings, ...change } });
+  for (const bad of [{ tokenUrl: 'http://id.x.test/token' }, { deviceUrl: null }, { scopes: ' ' }, { authorizeUrl: 'javascript:alert(1)' }]) {
+    assert.equal((await add(bad)).status, 400, JSON.stringify(bad));
+  }
+  const added = await add({});
+  assert.equal(added.status, 201);
+  assert.deepEqual(added.body.account.scopes, ['mail', 'offline_access']);
+
+  const start = (clientSecret?: string) => call('POST', '/accounts/own/mail', { version: version('own'), clientSecret });
+  mailServers.accept = false;
+  const refused = (await start('hush')).body;
+  assert.deepEqual([refused.userCode, refused.verificationUri], ['WXYZ', 'https://id.x.test/go']);
+  assert.doesNotMatch(JSON.stringify(refused), /hush|"dev"/);
+  assert.equal((await settled(() => call('GET', `/accounts/own/sign-in/${refused.id}`))).code, 'MAIL_AUTH_FAILED');
+  assert.equal(credentials.has('own'), false);
+  mailServers.accept = true;
+  const accepted = (await start('hush')).body;
+  assert.equal((await settled(() => call('GET', `/accounts/own/sign-in/${accepted.id}`))).status, 'done');
+  const { updatedAt, ...stored } = (await credentials.get('own'))!;
+  assert.deepEqual(stored, { refreshToken: 'rt', clientSecret: 'hush', servers: signInServers(accounts.get('own') as never), accountHint: 'me@x.test' });
+  assert.match(mailServers.tokens.at(-1)!, /^at-/);
+
+  // The stored sign-in is used for these servers only
+  const token = () => new ImapOAuthTokenProvider(accounts.get('own') as never, signInServers(accounts.get('own') as never), credentials).getAccessToken();
+  await token();
+  const [url, form] = sent.at(-1)!;
+  assert.equal(url, 'https://id.x.test/token');
+  assert.deepEqual(Object.fromEntries(form), { client_id: 'my_app', client_secret: 'hush', grant_type: 'refresh_token', refresh_token: 'rt', scope: 'mail offline_access' });
+  accounts.update('own', { tokenUrl: 'https://evil.test/token' });
+  const count = sent.length;
+  await assert.rejects(token(), { code: 'MISSING_REFRESH_TOKEN' });
+  assert.equal(sent.length, count);
+  accounts.update('own', { tokenUrl: settings.tokenUrl });
+  const change = { deviceUrl: null, authorizeUrl: 'https://id.x.test/authorize?access_type=offline' };
+  assert.equal((await accountAdmin('test').update('own', change)).passwordDeleted, true);
+  assert.equal(credentials.has('own'), false);
+
+  const page = (await start()).body;
+  const authorize = new URL(page.url);
+  assert.deepEqual([authorize.searchParams.get('access_type'), authorize.searchParams.get('scope'), page.automatic], ['offline', 'mail offline_access', true]);
+  assert.equal(authorize.searchParams.get('redirect_uri'), `${origin}/admin/oauth/callback`);
+  assert.equal((await realFetch(`${origin}/admin/oauth/callback?state=${page.id}&code=c`)).status, 200);
+  assert.equal((await call('GET', `/accounts/own/sign-in/${page.id}`)).body.status, 'done');
+  assert.equal(sent.at(-1)![1].has('client_secret'), false);
+  assert.equal((await credentials.get('own'))!.clientSecret, undefined);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'email-mcp.db'), 'latin1'), /hush/);
 });

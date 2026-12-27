@@ -44,6 +44,23 @@ async function ask(prompt: string): Promise<string> {
   }
 }
 
+/** Nothing listens there. The browser shows the address, which is all that is needed. */
+const redirectUri = 'http://127.0.0.1:8765/';
+
+async function enterCode<T extends { verificationUri: string; userCode: string; finished: Promise<void> }>(email: string, code: T): Promise<T> {
+  console.error(`Open ${code.verificationUri} in any browser, enter the code ${code.userCode} and sign in as ${email}.\nWaiting ...`);
+  await code.finished;
+  return code;
+}
+
+async function useBrowser(signIns: SignIns, email: string, page: { id: string; url: string; redirectUri: string }): Promise<void> {
+  console.error(
+    `Open this address in any browser and sign in as ${email}:\n\n${page.url}\n\n` +
+      `At the end the browser cannot open a page that starts with ${page.redirectUri}. This is expected: copy its whole address.`
+  );
+  await signIns.finishInBrowser(page.id, await ask('Address: '));
+}
+
 /** `account sign-in`: the same as in the web console, for computers without a browser. */
 export async function signIn(signIns: SignIns, { config: account, version }: StoredAccount, clientFile?: string): Promise<void> {
   const { alias, email } = account;
@@ -61,13 +78,15 @@ export async function signIn(signIns: SignIns, { config: account, version }: Sto
   } else {
     let started: { id: string };
     if (account.provider === 'graph_delegated_oauth') {
-      const code = await signIns.startMicrosoft(alias, operator, version);
-      started = code;
-      console.error(`Open ${code.verificationUri} in any browser, enter the code ${code.userCode} and sign in as ${email}.\nWaiting ...`);
-      await code.finished;
+      started = await enterCode(email, await signIns.startMicrosoft(alias, operator, version));
+    } else if (account.provider === 'imap_oauth') {
+      console.error(`The tokens will be sent to ${account.imapHost} and ${account.smtpHost}. Press Ctrl+C if these are not the servers of your provider.`);
+      const clientSecret = await readHidden('Client secret (not shown; empty if there is none, or to keep the stored one): ');
+      const mail = await signIns.startMail(alias, operator, { clientSecret, redirectUri, seenVersion: version });
+      if ('url' in mail) await useBrowser(signIns, email, mail);
+      else await enterCode(email, mail);
+      started = mail;
     } else {
-      // Nothing listens there. The browser shows the address, which is all that is needed
-      const redirectUri = 'http://127.0.0.1:8765/';
       const start = (clientJson?: string) => signIns.startGoogle(alias, operator, { clientJson, redirectUri, seenVersion: version });
       const google = await start(clientFile === undefined ? undefined : fs.readFileSync(clientFile, 'utf8')).catch(async (err) => {
         if (err.code !== 'MISSING_GOOGLE_CLIENT' || !process.stdin.isTTY) throw err;
@@ -75,11 +94,7 @@ export async function signIn(signIns: SignIns, { config: account, version }: Sto
         return start(await readHidden('Paste the contents of client_secret_….json from Google Cloud (not shown): '));
       });
       started = google;
-      console.error(
-        `Open this address in any browser and sign in as ${email}:\n\n${google.url}\n\n` +
-          `At the end the browser cannot open a page that starts with ${google.redirectUri}. This is expected: copy its whole address.`
-      );
-      await signIns.finishGoogle(google.id, await ask('Address: '));
+      await useBrowser(signIns, email, google);
     }
     const result = signIns.status(alias, started.id);
     if (result.status === 'failed') throw new Error(result.message);

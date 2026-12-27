@@ -6,7 +6,8 @@ import { withFileLock } from '../auth/file-lock.js';
 import type { AccountStore, RemovedAccount } from '../db/account-store.js';
 import type { AuditStore } from '../db/audit-store.js';
 import { parseAccount } from '../config.js';
-import { AppError, type AccountConfig } from '../types.js';
+import { signInServers } from '../providers/imap-session.js';
+import { AppError, type AccountConfig, type ImapAccountConfig } from '../types.js';
 
 const HOTMAIL_SCOPES = ['offline_access', 'Mail.ReadWrite', 'Mail.Send', 'User.Read'].map((scope) =>
   scope.includes('.') ? `https://graph.microsoft.com/${scope}` : scope
@@ -35,6 +36,7 @@ export function signInStep(account: AccountConfig): string {
     case 'gmail_oauth':
       return `Sign in: account sign-in ${alias}. See scripts/setup-gmail-notes.md.`;
     case 'graph_delegated_oauth':
+    case 'imap_oauth':
       return `Sign in: account sign-in ${alias}`;
     case 'graph_app_cert':
       return account.enabled
@@ -95,10 +97,11 @@ export async function movePrivateKeys(accounts: AccountStore, credentials: Encry
   }
 }
 
-/** Whether a stored app password would go to another server than the one that it was entered for. */
-function changesServer(before: AccountConfig, after: AccountConfig): boolean {
-  if (before.provider !== 'imap_password' || after.provider !== 'imap_password') return false;
-  return (['imapHost', 'imapPort', 'smtpHost', 'smtpPort'] as const).some((field) => before[field] !== after[field]);
+const isImap = (account: AccountConfig): account is ImapAccountConfig => ['imap_password', 'imap_oauth'].includes(account.provider);
+
+/** Whether a stored sign-in would go to another server than the one that it was entered for. */
+function changesServer(before: ImapAccountConfig, after: AccountConfig): boolean {
+  return isImap(after) && signInServers(before) !== signInServers(after);
 }
 
 /** Adding, changing and removing accounts, for the CLI and the web console, with an entry in the audit log. */
@@ -188,7 +191,7 @@ export class AccountAdmin {
 
   /**
    * `seenVersion` is the version that the change is based on, if a person has looked at one. A new mail server
-   * needs the app password again: otherwise changing the address would be a way to get hold of it.
+   * needs a new sign-in: otherwise changing the address would be a way to get hold of it.
    */
   async update(
     alias: string,
@@ -206,9 +209,9 @@ export class AccountAdmin {
           const names = missing.map(([field]) => field).join(', ');
           throw new AppError('ACCOUNT_INCOMPLETE', `'${alias}' has no ${names} yet. \`m365-account enable\` fills them in.`, 400);
         }
-        if (changesServer(before, after) && before.provider === 'imap_password') {
+        if (isImap(before) && changesServer(before, after)) {
           if (this.accounts.usesCredential(before.credentialKey, before.alias)) {
-            throw new AppError('CREDENTIAL_SHARED', 'Another account uses the same app password, so the mail server cannot be changed.', 409);
+            throw new AppError('CREDENTIAL_SHARED', 'Another account uses the same sign-in, so the mail server cannot be changed.', 409);
           }
           if (!this.credentials) {
             throw new AppError('MISSING_MASTER_KEY', 'CREDENTIALS_MASTER_KEY is required to change the mail server.', 400);

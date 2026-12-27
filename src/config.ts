@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -45,6 +46,22 @@ const gmailOAuthSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+/** Keeps only the certificates, in one form. Its messages never quote the text, which could be a private key. */
+const certificateSchema = z.string().max(50_000).transform((text, ctx) => {
+  const blocks = text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+  try {
+    if (blocks.length === 0 || text.includes('PRIVATE KEY')) throw new Error();
+    return blocks.map((block) => new X509Certificate(block).toString().trim()).join('\n');
+  } catch {
+    ctx.addIssue({ code: 'custom', message: 'must be the public certificate in PEM form (-----BEGIN CERTIFICATE-----), without a private key' });
+    return z.NEVER;
+  }
+});
+
+/** The client secret and the refresh token are sent there. */
+const httpsUrl = z.string().refine((value) => URL.canParse(value) && new URL(value).protocol === 'https:', 'must be an https:// address');
+const securitySchema = z.enum(['tls', 'starttls']).optional();
+
 const imapPasswordSchema = z.object({
   alias: z.string().min(1).regex(/^[a-z0-9_-]+$/i),
   email: z.string().email(),
@@ -52,8 +69,11 @@ const imapPasswordSchema = z.object({
   provider: z.literal('imap_password'),
   imapHost: z.string().min(1),
   imapPort: z.number().int().positive().max(65535).default(993),
+  imapSecurity: securitySchema,
   smtpHost: z.string().min(1),
   smtpPort: z.number().int().positive().max(65535).default(465),
+  smtpSecurity: securitySchema,
+  tlsCertificate: certificateSchema.optional(),
   credentialKey: z.string().min(1),
   trustedAuthservId: z
     .string()
@@ -64,11 +84,21 @@ const imapPasswordSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+const imapOAuthSchema = imapPasswordSchema.extend({
+  provider: z.literal('imap_oauth'),
+  clientId: z.string().min(1),
+  scopes: z.preprocess((value) => (typeof value === 'string' ? value.split(/[\s,]+/).filter(Boolean) : value), z.array(z.string().min(1)).min(1)),
+  tokenUrl: httpsUrl,
+  deviceUrl: httpsUrl.optional(),
+  authorizeUrl: httpsUrl.optional(),
+});
+
 const accountSchema = z.discriminatedUnion('provider', [
   graphAppCertSchema,
   graphDelegatedOAuthSchema,
   gmailOAuthSchema,
   imapPasswordSchema,
+  imapOAuthSchema,
 ]);
 
 const accountsFileSchema = z.object({ accounts: z.array(accountSchema) });
@@ -82,7 +112,13 @@ export function accountFields(provider: string): string[] | undefined {
 /** Checks an account and fills in defaults. The message names each wrong setting, for people. */
 export function parseAccount(input: unknown): AccountConfig {
   const result = accountSchema.safeParse(input);
-  if (result.success) return result.data as AccountConfig;
+  if (result.success) {
+    const account = result.data as AccountConfig;
+    if (account.provider === 'imap_oauth' && !account.deviceUrl && !account.authorizeUrl) {
+      throw new AppError('INVALID_ACCOUNT', 'Invalid account settings. deviceUrl or authorizeUrl is needed to sign in.', 400);
+    }
+    return account;
+  }
   const problems = result.error.issues.map((issue) => `${issue.path.join('.') || 'account'}: ${issue.message}`);
   throw new AppError('INVALID_ACCOUNT', `Invalid account settings. ${problems.join('; ')}`, 400);
 }

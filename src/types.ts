@@ -35,7 +35,7 @@ export type WellKnownFolderAlias =
   | 'sent'
   | 'archive';
 
-export type AccountProviderType = 'graph_app_cert' | 'graph_delegated_oauth' | 'gmail_oauth' | 'imap_password';
+export type AccountProviderType = 'graph_app_cert' | 'graph_delegated_oauth' | 'gmail_oauth' | 'imap_password' | 'imap_oauth';
 
 export interface GraphAppCertAccountConfig {
   alias: string;
@@ -81,18 +81,25 @@ export interface GmailOAuthAccountConfig {
   enabled: boolean;
 }
 
-export interface ImapPasswordAccountConfig {
+/** TLS from the start, or plain text that must switch to TLS before the sign-in. */
+export type MailSecurity = 'tls' | 'starttls';
+
+interface ImapServerSettings {
   alias: string;
   /** Also the user name for IMAP and SMTP. */
   email: string;
   displayName: string;
-  provider: 'imap_password';
   imapHost: string;
   imapPort: number;
+  /** By default STARTTLS on port 143 and TLS on others. */
+  imapSecurity?: MailSecurity;
   smtpHost: string;
-  /** 465 uses TLS from the start; any other port must offer STARTTLS. */
   smtpPort: number;
-  /** Entry in the encrypted store that holds the app password. */
+  /** By default TLS on port 465 and STARTTLS on others. */
+  smtpSecurity?: MailSecurity;
+  /** Certificates that both servers may use besides those of public authorities, as PEM text. */
+  tlsCertificate?: string;
+  /** Entry in the encrypted store that holds the app password or the refresh token. */
   credentialKey: string;
   /** Name (or parent domain) with which the receiving server signs its Authentication-Results headers. */
   trustedAuthservId?: string;
@@ -101,11 +108,29 @@ export interface ImapPasswordAccountConfig {
   enabled: boolean;
 }
 
+export interface ImapPasswordAccountConfig extends ImapServerSettings {
+  provider: 'imap_password';
+}
+
+/** IMAP and SMTP with access tokens. The addresses of the sign-in service are settings, since every provider has its own. */
+export interface ImapOAuthAccountConfig extends ImapServerSettings {
+  provider: 'imap_oauth';
+  clientId: string;
+  scopes: string[];
+  tokenUrl: string;
+  /** For the sign-in with a code on any device. Used if both are set. */
+  deviceUrl?: string;
+  /** For the sign-in in a browser that returns to an address of this computer. */
+  authorizeUrl?: string;
+}
+
+export type ImapAccountConfig = ImapPasswordAccountConfig | ImapOAuthAccountConfig;
+
 export type AccountConfig =
   | GraphAppCertAccountConfig
   | GraphDelegatedOAuthAccountConfig
   | GmailOAuthAccountConfig
-  | ImapPasswordAccountConfig;
+  | ImapAccountConfig;
 
 export interface ClientConfig {
   clientId: string;

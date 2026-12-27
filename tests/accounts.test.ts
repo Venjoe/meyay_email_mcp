@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import express from 'express';
-import { thumbprint } from '../src/auth/certificate.js';
+import { createCertificate, thumbprint } from '../src/auth/certificate.js';
 import { EncryptedCredentialStore } from '../src/auth/crypto-store.js';
 import { withFileLock } from '../src/auth/file-lock.js';
 import { AccountStore } from '../src/db/account-store.js';
@@ -14,7 +14,7 @@ import { AuditStore } from '../src/db/audit-store.js';
 import { openDatabase } from '../src/db/database.js';
 import { DraftStore } from '../src/db/draft-store.js';
 import { PolicyStore } from '../src/db/policy-store.js';
-import { ImapSession, passwordServers } from '../src/providers/imap-session.js';
+import { ImapSession, signInServers } from '../src/providers/imap-session.js';
 import type { MailProvider } from '../src/providers/mail-provider.js';
 import { AccountAdmin } from '../src/services/account-admin.js';
 import { AccountRegistry } from '../src/services/account-registry.js';
@@ -259,6 +259,16 @@ test('the CLI manages accounts, and imports the old files before any change', (t
     assert.equal(status, 1, args.join(' '));
     assert.match(stderr, /^Error: /m);
   }
+  const pem = path.join(dir, 'server.pem');
+  fs.writeFileSync(pem, createCertificate('mail', 2).certificate);
+  const trusting = run('update', 'yahoo', '--tls-certificate', pem, '--imap-security', 'starttls');
+  assert.equal(trusting.status, 0, trusting.stderr);
+  assert.match(trusting.stdout, /BEGIN CERTIFICATE/);
+  assert.equal(run('update', 'yahoo', '--tls-certificate', 'none', '--imap-security', 'none').status, 0);
+  const oauth = run('add', 'own', ...imap.with(1, 'imap_oauth').with(3, 'o@y.test'), '--client-id', 'c', '--scopes', 'mail offline_access',
+    '--token-url', 'https://id.y.test/token', '--device-url', 'https://id.y.test/device');
+  assert.equal(oauth.status, 0, oauth.stderr);
+  assert.equal(run('remove', 'own', '--yes').status, 0);
   const updated = run('update', 'yahoo', '--trusted-authserv-id', 'mx.y.test', '--daily-send-limit', '3');
   assert.equal(JSON.parse(updated.stdout).trustedAuthservId, 'mx.y.test');
   assert.equal(JSON.parse(run('update', 'yahoo', '--trusted-authserv-id', 'none').stdout).trustedAuthservId, undefined);
@@ -288,7 +298,7 @@ test('the web console manages accounts, and never sends an app password to anoth
   const accountAdmin = (actor: string) => new AccountAdmin({ accounts: store, audit, credentials, actor, lockPath: dbPath });
   const signIns = new SignIns({
     accounts: store, audit, credentials, accountAdmin, connect: () => assert.fail(),
-    verifyPassword: async (_account, { password }) => assert.equal(password, 'secret'),
+    verifyMail: async (_account, { password }) => assert.equal(password, 'secret'),
   });
   const app = express().use(express.json()).use('/admin', createAdminRouter({
     adminStore, auditStore: audit, accounts, defaultBindIp: '127.0.0.1', defaultPort: 1, sessionTtlHours: 1, accountAdmin, signIns,
@@ -375,7 +385,7 @@ test('an account can sign in at every moment of a certificate change, and a pass
   const entered = admin.add(imap) as ImapPasswordAccountConfig;
   const session = (account: ImapPasswordAccountConfig, servers?: string) =>
     new ImapSession(account, { get: async () => ({ password: 'x', accountHint: 'w@x.test', servers, updatedAt: '' }) });
-  await assert.rejects(session({ ...entered, smtpHost: 'b.test' }, passwordServers(entered)).verify(), code('MISSING_PASSWORD'));
+  await assert.rejects(session({ ...entered, smtpHost: 'b.test' }, signInServers(entered)).verify(), code('MISSING_PASSWORD'));
   // Without the key the password cannot be deleted, so the server stays
   const keyless = new AccountAdmin({ accounts: store, audit, credentials: null, actor: 'test', lockPath: dbPath });
   await assert.rejects(keyless.update('work', { imapHost: 'b.test' }), code('MISSING_MASTER_KEY'));

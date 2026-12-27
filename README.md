@@ -12,7 +12,7 @@ Status: early development, not released yet.
   - Microsoft 365 work mailboxes (`graph_app_cert`): app-only certificate (MSAL Node)
   - Personal Hotmail/Outlook.com accounts (`graph_delegated_oauth`): delegated OAuth2 (AES-256-GCM encrypted rotating refresh token + mutex)
 - **Optional Gmail mailboxes** through the Gmail API (`gmail_oauth`), with the same tools and safety rules. See [`scripts/setup-gmail-notes.md`](scripts/setup-gmail-notes.md).
-- **Optional IMAP/SMTP mailboxes** such as Yahoo (`imap_password`), with an app password kept in the encrypted store. See [`scripts/setup-imap-notes.md`](scripts/setup-imap-notes.md).
+- **Optional IMAP/SMTP mailboxes** such as Yahoo (`imap_password`), with an app password or OAuth (`imap_oauth`), kept in the encrypted store. Proton Bridge and your own server work by trusting their certificate. See [`scripts/setup-imap-notes.md`](scripts/setup-imap-notes.md).
 - **Two ways to connect**: **Streamable HTTP `/mcp`** (stateless, safe for concurrent multi-agent use over LAN/Tailscale), or **stdio**, where a client on the same computer such as Claude Desktop starts the server itself.
 - **Per-client Bearer Token RBAC + Web/CLI Admin Console**:
   - Live SQLite-backed API key management (**instant hot-reload**, no restart needed).

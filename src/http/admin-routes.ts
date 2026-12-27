@@ -90,7 +90,7 @@ const updateKeySchema = z.object({
   rateLimitPerMin: z.number().int().positive().max(10000).nullable().optional(),
 });
 
-/** Settings that name files and stored sign-ins of the server, which only the CLI can change. */
+/** Settings that name files and stored sign-ins of the server, or are fixed for a type. Only the CLI can change them. */
 const CLI_ONLY_SETTINGS = ['credentialKey', 'privateKeyPath', 'certThumbprint', 'scopes'];
 
 const accountSettingsSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]));
@@ -99,7 +99,8 @@ const updateAccountSchema = z.object({ version: z.string(), settings: accountSet
 const testAccountSchema = z.object({ version: z.string() });
 const passwordSchema = z.object({ version: z.string(), password: z.string().max(1000) });
 const googleSchema = z.object({ version: z.string(), clientJson: z.string().max(20_000).optional() });
-const googleAnswerSchema = z.object({ address: z.string().max(5000) });
+const mailSchema = z.object({ version: z.string(), clientSecret: z.string().max(1000).optional() });
+const answerSchema = z.object({ address: z.string().max(5000) });
 const certificateSchema = z.object({ version: z.string(), renew: z.boolean().optional() });
 const enableCertificateSchema = z.object({
   version: z.string(), tenantId: z.string().max(100), clientId: z.string().max(100), thumbprint: z.string().max(100),
@@ -107,7 +108,7 @@ const enableCertificateSchema = z.object({
 
 /** Each attempt contacts a mail server, which may lock the mailbox after several wrong passwords. */
 const SIGN_INS_PER_MINUTE = 10;
-const GOOGLE_PATH = '/oauth/google';
+const CALLBACK_PATH = '/oauth/callback';
 
 /** Only the script of the page itself may run, and it may only talk to this server. */
 function contentSecurityPolicy(html: string): string {
@@ -120,12 +121,13 @@ function contentSecurityPolicy(html: string): string {
 }
 
 function assertAccountSettings(provider: string, settings: Record<string, unknown>): void {
-  const allowed = accountFields(provider)?.filter((field) => !['alias', 'provider', ...CLI_ONLY_SETTINGS].includes(field));
+  const allowed = accountFields(provider)?.filter((field) => !['alias', 'provider', ...CLI_ONLY_SETTINGS].includes(field) || (field === 'scopes' && provider === 'imap_oauth'));
   if (!allowed) throw new AppError('INVALID_ACCOUNT', `Unknown account type '${provider}'.`, 400);
   const other = Object.keys(settings).find((field) => !allowed.includes(field));
   if (other) throw new AppError('INVALID_ACCOUNT', `'${other}' cannot be set here.`, 400);
   // These appear in commands that the operator copies into a shell
-  const unsafe = ['tenantId', 'clientId'].find((field) => settings[field] && !/^[a-z0-9.-]+$/i.test(String(settings[field])));
+  const inCommands = provider.startsWith('graph_') ? ['tenantId', 'clientId'] : [];
+  const unsafe = inCommands.find((field) => settings[field] && !/^[a-z0-9.-]+$/i.test(String(settings[field])));
   if (unsafe) throw new AppError('INVALID_ACCOUNT', `${unsafe}: only letters, digits, dots and hyphens are allowed.`, 400);
 }
 
@@ -437,6 +439,13 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!allowed) throw new AppError('TOO_MANY_SIGN_INS', `Too many sign-ins. Try again in ${retryAfterSec} seconds.`, 429);
   }
 
+  /** Where the sign-in page sends the browser: to an address of its own computer. Only there can this server be behind it. */
+  function callback(req: AuthedRequest): { isLocal: boolean; redirectUri: string } {
+    const host = req.headers.host ?? '';
+    const isLocal = /^(localhost|127\.0\.0\.1):\d+$/.test(host);
+    return { isLocal, redirectUri: `http://${isLocal ? host : `127.0.0.1:${options.defaultPort}`}${req.baseUrl}${CALLBACK_PATH}` };
+  }
+
   router.post('/api/accounts/:alias/password', requireSession(false), async (req: AuthedRequest, res: Response) => {
     const { version, password } = parseBody(passwordSchema, req.body);
     limitSignIns(req);
@@ -454,17 +463,27 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.post('/api/accounts/:alias/google', requireSession(false), async (req: AuthedRequest, res: Response) => {
     const { version, clientJson } = parseBody(googleSchema, req.body);
     limitSignIns(req);
-    // Google sends the browser to an address of its own computer. Only there can this server be behind it
-    const host = req.headers.host ?? '';
-    const isLocal = /^(localhost|127\.0\.0\.1):\d+$/.test(host);
-    const here = `http://${isLocal ? host : `127.0.0.1:${options.defaultPort}`}${req.baseUrl}${GOOGLE_PATH}`;
-    const started = await options.signIns.startGoogle(String(req.params.alias), operator(req), { clientJson, redirectUri: here, seenVersion: version });
-    res.json({ ...started, automatic: isLocal && started.redirectUri === here });
+    const { isLocal, redirectUri } = callback(req);
+    const started = await options.signIns.startGoogle(String(req.params.alias), operator(req), { clientJson, redirectUri, seenVersion: version });
+    res.json({ ...started, automatic: isLocal && started.redirectUri === redirectUri });
   });
 
-  router.post('/api/accounts/:alias/google/:id', requireSession(false), async (req: AuthedRequest, res: Response) => {
-    const { address } = parseBody(googleAnswerSchema, req.body);
-    res.json(await options.signIns.finishGoogle(String(req.params.id), address));
+  router.post('/api/accounts/:alias/mail', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { version, clientSecret } = parseBody(mailSchema, req.body);
+    limitSignIns(req);
+    const { isLocal, redirectUri } = callback(req);
+    const started = await options.signIns.startMail(String(req.params.alias), operator(req), { clientSecret, redirectUri, seenVersion: version });
+    if ('url' in started) {
+      res.json({ ...started, automatic: isLocal });
+      return;
+    }
+    const { id, userCode, verificationUri, expiresAt } = started;
+    res.json({ id, userCode, verificationUri, expiresAt });
+  });
+
+  router.post('/api/accounts/:alias/sign-in/:id', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const { address } = parseBody(answerSchema, req.body);
+    res.json(await options.signIns.finishInBrowser(String(req.params.id), address));
   });
 
   router.get('/api/accounts/:alias/sign-in/:id', requireSession(false), (req: AuthedRequest, res: Response) => {
@@ -489,16 +508,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
   });
 
   /**
-   * Google sends the browser here. The session cookie does not come along from another site; what counts is the
+   * The sign-in page sends the browser here. The session cookie does not come along from another site; what counts is the
    * secret state in the address, and that the person who started the sign-in is still logged in.
    */
-  router.get(GOOGLE_PATH, async (req: Request, res: Response) => {
+  router.get(CALLBACK_PATH, async (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     try {
-      const result = await options.signIns.finishGoogle(String(req.query.state ?? ''), `http://127.0.0.1${req.originalUrl}`);
+      const result = await options.signIns.finishInBrowser(String(req.query.state ?? ''), `http://127.0.0.1${req.originalUrl}`);
       if (result.status === 'done') res.send('登录成功，已保存。可以关闭这一页，回到管理界面。');
       else if (result.status === 'failed') res.status(400).send(`登录没有完成。${result.message}`);
       else res.send('正在验证，请回到管理界面查看结果。');

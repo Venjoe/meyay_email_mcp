@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { EncryptedCredentialStore } from '../src/auth/crypto-store.js';
-import { GoogleOAuthTokenProvider } from '../src/auth/google-auth.js';
+import { GoogleOAuthTokenProvider } from '../src/auth/stored-tokens.js';
 import { GmailProvider } from '../src/providers/gmail-provider.js';
 import { computeSendFingerprint } from '../src/security/draft-hash.js';
 import { buildMime, decodeHeaderWords, parseAddressList, readBody, type MailPart } from '../src/providers/mime.js';

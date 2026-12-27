@@ -109,6 +109,9 @@ interface ListCursor {
   hasAttachments?: true;
 }
 
+/** IMAP4rev2 includes both extensions without naming them. */
+const supports = (client: ImapClient, extension: 'MOVE' | 'UIDPLUS') => client.capabilities.has(extension) || client.enabled.has('IMAP4REV2');
+
 function refused(action: string): AppError {
   return new AppError('IMAP_ERROR', `The mail server did not ${action}.`, 502);
 }
@@ -288,7 +291,8 @@ export class ImapProvider implements MailProvider {
       { ...SUMMARY_FIELDS, headers: allHeaders ? true : SUMMARY_HEADERS },
       { uid: true }
     );
-    if (!message) throw messageNotFound();
+    // One that is marked as deleted counts as gone, as in every list: moveOpen() may leave it so
+    if (!message || message.flags?.has('\\Deleted')) throw messageNotFound();
     return message;
   }
 
@@ -508,13 +512,51 @@ export class ImapProvider implements MailProvider {
   // Changing messages
   // -------------------------------------------------------------------------
 
-  /** Moves a message of the open folder. Returns '' when the server did not tell the new ID. */
+  /** The ID of the only message with this Message-ID in the folder, from `firstUid` on. */
+  private async findSaved(client: ImapClient, path: string, messageId: string, firstUid = 1): Promise<string> {
+    const uidValidity = await this.open(client, path);
+    await client.noop();
+    const found = await client.search({ header: { 'Message-ID': messageId } }, { uid: true });
+    const uids = (found || []).filter((uid) => uid >= firstUid);
+    return uids.length === 1 ? this.encodeId({ path, uidValidity, uid: uids[0]! }) : '';
+  }
+
+  /** Moves a message of the open folder. Returns '' when its new ID is unknown. */
   private async moveOpen(client: ImapClient, uid: number, destination: string): Promise<string> {
-    const moved = await client.messageMove(String(uid), destination, { uid: true });
+    // Only a server with UIDPLUS tells the new ID. In others the message is looked for, among those that are new
+    let search: { messageId: string; firstUid: number } | undefined;
+    if (!supports(client, 'UIDPLUS')) {
+      const [message] = await client.fetchAll(String(uid), { uid: true, headers: ['message-id'] }, { uid: true });
+      const messageId = message ? headerOf(payloadOf(message), 'Message-ID') : '';
+      const status = messageId && (await client.status(destination, { uidNext: true }));
+      if (messageId && status && status.uidNext) search = { messageId, firstUid: status.uidNext };
+    }
+    const moved = supports(client, 'MOVE')
+      ? await client.messageMove(String(uid), destination, { uid: true })
+      : await this.copyAndDelete(client, uid, destination);
     if (!moved) throw refused('move the message');
     const newUid = moved.uidMap?.get(uid);
-    if (!newUid || !moved.uidValidity) return '';
-    return this.encodeId({ path: destination, uidValidity: String(moved.uidValidity), uid: newUid });
+    if (newUid && moved.uidValidity) {
+      return this.encodeId({ path: destination, uidValidity: String(moved.uidValidity), uid: newUid });
+    }
+    // The message was moved, so this must not look like a failure
+    return search ? this.findSaved(client, destination, search.messageId, search.firstUid).catch(() => '') : '';
+  }
+
+  /** For servers without MOVE. The original goes only after the copy was confirmed. */
+  private async copyAndDelete(client: ImapClient, uid: number, destination: string) {
+    const range = String(uid);
+    // Without UIDPLUS a server can only remove all marked messages, also those that another mail program has marked
+    const others = supports(client, 'UIDPLUS') ? [] : await client.search({ deleted: true }, { uid: true });
+    const copied = await client.messageCopy(range, destination, { uid: true });
+    if (!copied) return copied;
+    if (!(await client.messageFlagsAdd(range, ['\\Deleted'], { uid: true }))) {
+      const message = `The message was copied to '${destination}', but the original could not be removed, so there are two now. Tell the user, and do not move it again.`;
+      throw new AppError('MOVE_INCOMPLETE', message, 502);
+    }
+    // If it stays, the mark hides it here and in mail programs
+    if (others && others.length === 0) await client.messageDelete(range, { uid: true });
+    return copied;
   }
 
   async moveMessage(messageId: string, destinationFolder: string): Promise<MoveResult> {
@@ -590,12 +632,16 @@ export class ImapProvider implements MailProvider {
   /** Saves and re-reads the draft, so the hash covers what send_draft will verify later. */
   private async saveDraft(client: ImapClient, { message, autoCcApplied }: ComposedMessage): Promise<DraftSnapshot> {
     const path = await this.specialPath(client, 'drafts');
-    const mime = buildMime({ ...message, messageId: this.newMessageId(), date: new Date() });
+    const messageId = this.newMessageId();
+    const mime = buildMime({ ...message, messageId, date: new Date() });
     assertMessageFits(mime);
     const saved = await client.append(path, Buffer.from(mime, 'utf8'), ['\\Draft', '\\Seen']);
-    if (!saved || !saved.uid) throw refused('return the ID of the saved draft');
-    const uidValidity = saved.uidValidity ? String(saved.uidValidity) : await this.open(client, path);
-    const { ref, loaded } = await this.loadDraft(client, this.encodeId({ path, uidValidity, uid: saved.uid }));
+    if (!saved) throw refused('save the draft');
+    const draftId = saved.uid
+      ? this.encodeId({ path, uidValidity: saved.uidValidity ? String(saved.uidValidity) : await this.open(client, path), uid: saved.uid })
+      : await this.findSaved(client, path, messageId);
+    if (!draftId) throw refused('return the ID of the saved draft');
+    const { ref, loaded } = await this.loadDraft(client, draftId);
     return { ...this.snapshot(ref, loaded), autoCcApplied };
   }
 

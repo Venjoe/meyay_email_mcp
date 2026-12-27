@@ -3,6 +3,7 @@
  * Passwordless local CLI for managing Email MCP Server mailboxes, API keys, permissions,
  * Web Admin password, Bind IP & Port settings, and audit logs.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
@@ -19,7 +20,7 @@ import { findExposedFiles, initHome, PATH_SETTINGS } from '../home.js';
 import { AccountAdmin, importAccounts, movePrivateKeys, signInStep } from '../services/account-admin.js';
 import { ALL_PERMISSION_SCOPES, type PermissionScope } from '../types.js';
 
-const ACCOUNT_PROVIDERS = ['imap_password', 'gmail_oauth', 'graph_delegated_oauth', 'graph_app_cert'];
+const ACCOUNT_PROVIDERS = ['imap_password', 'imap_oauth', 'gmail_oauth', 'graph_delegated_oauth', 'graph_app_cert'];
 
 function getDbPath(): string {
   return process.env.SQLITE_DB_PATH?.trim() || './data/email-mcp.db';
@@ -81,6 +82,7 @@ function accountOptions(flags: Map<string, string[]>, provider: string): Record<
     }
     const value = getFlag(flags, name)!;
     if (value === 'none') settings[field] = null;
+    else if (field === 'tlsCertificate') settings[field] = fs.readFileSync(value, 'utf8');
     else if (field === 'scopes') settings[field] = getListFlag(flags, name);
     else if (['autoCcSelf', 'enabled'].includes(field) && ['true', 'false'].includes(value)) settings[field] = value === 'true';
     else if (['imapPort', 'smtpPort', 'dailySendLimit'].includes(field)) settings[field] = Number(value);
@@ -119,6 +121,10 @@ Account Commands (running servers follow at once):
   account add <alias> --provider <type> --email <address> [settings]
               imap_password          IMAP and SMTP with an app password: --imap-host, --smtp-host,
                                      [--imap-port 993] [--smtp-port 465] [--trusted-authserv-id <host>]
+                                     [--imap-security tls|starttls] [--smtp-security tls|starttls]
+                                     [--tls-certificate <file.pem>]  Also trust this certificate of the servers
+              imap_oauth             The same with OAuth: also --client-id, --scopes "a b", --token-url,
+                                     and --device-url or --authorize-url
               gmail_oauth            Gmail
               graph_delegated_oauth  Personal Outlook.com and Hotmail: --client-id
               graph_app_cert         Microsoft 365 with a certificate; m365-account stores it and fills in the IDs
