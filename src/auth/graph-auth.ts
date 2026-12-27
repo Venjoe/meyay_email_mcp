@@ -104,7 +104,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
     if (!this.store.has(this.config.credentialKey)) {
       return {
         ok: false,
-        detail: `No refresh token stored under credentialKey '${this.config.credentialKey}'. Run scripts/hotmail-oauth.mjs.`,
+        detail: `No refresh token stored under credentialKey '${this.config.credentialKey}'. Run scripts/hotmail-oauth.mjs (npm package: meyay-email-mcp hotmail-oauth).`,
       };
     }
     return { ok: true, detail: 'Delegated OAuth2 refresh token present (encrypted)' };
@@ -132,7 +132,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
       if (!current?.refreshToken) {
         throw new AppError(
           'MISSING_REFRESH_TOKEN',
-          `No OAuth refresh token found for '${this.config.alias}'. Run scripts/hotmail-oauth.mjs to authorize.`,
+          `No OAuth refresh token found for '${this.config.alias}'. Run scripts/hotmail-oauth.mjs (npm package: meyay-email-mcp hotmail-oauth) to authorize.`,
           503
         );
       }
@@ -141,7 +141,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
       if (current.accountHint?.toLowerCase() !== this.config.email.toLowerCase()) {
         throw new AppError(
           'CREDENTIAL_ACCOUNT_MISMATCH',
-          `The stored authorization for '${this.config.alias}' belongs to a different mailbox. Run scripts/hotmail-oauth.mjs to authorize.`,
+          `The stored authorization for '${this.config.alias}' belongs to a different mailbox. Run scripts/hotmail-oauth.mjs (npm package: meyay-email-mcp hotmail-oauth) to authorize.`,
           503
         );
       }

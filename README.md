@@ -106,7 +106,7 @@ meyay-email-mcp password set
 meyay-email-mcp start
 ```
 
-`meyay-email-mcp help` lists all commands. Where the guides call a sign-in script, such as `node scripts/hotmail-oauth.mjs`, the package has a command of the same name: `meyay-email-mcp hotmail-oauth`.
+`meyay-email-mcp help` lists all commands. Where the guides call a sign-in script, such as `node scripts/hotmail-oauth.mjs`, the package has a command of the same name: `meyay-email-mcp hotmail-oauth`. Leave out `docker compose exec` and what belongs to it; to restart the server, stop `meyay-email-mcp start` and run it again.
 
 To run from the source folder instead, use `npm ci` and `npm run build` once, then `npm run admin -- <command>` for the CLI, `npm start` for the server, and `node scripts/<name>.mjs` for the sign-in scripts.
 

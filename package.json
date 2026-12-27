@@ -27,12 +27,14 @@
   "files": [
     "dist",
     "!dist/**/*.map",
-    "scripts",
+    "scripts/*.mjs",
+    "scripts/*.ps1",
+    "scripts/*.md",
     "!scripts/dev.mjs",
     "config/*.example.json",
-    "docs",
-    "prompts",
-    "skills",
+    "docs/*.md",
+    "prompts/*.md",
+    "skills/*/SKILL.md",
     ".env.example",
     "SECURITY.md"
   ],

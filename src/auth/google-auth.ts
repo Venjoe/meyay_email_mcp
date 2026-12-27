@@ -3,7 +3,7 @@ import type { EncryptedCredentialStore, StoredCredential } from './crypto-store.
 import type { AccessTokenProvider } from './graph-auth.js';
 
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const LOGIN_HINT = 'Run scripts/gmail-oauth.mjs to authorize it.';
+const LOGIN_HINT = 'Run scripts/gmail-oauth.mjs (npm package: meyay-email-mcp gmail-oauth) to authorize it.';
 
 /** Gmail OAuth2 user credentials. The refresh token and OAuth client live in the encrypted store. */
 export class GoogleOAuthTokenProvider implements AccessTokenProvider {

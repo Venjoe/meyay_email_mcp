@@ -34,11 +34,13 @@ In a terminal on the server, in the deployment folder:
 docker compose exec meyay-email-mcp node scripts/imap-password.mjs --account yahoo
 ```
 
+With the npm package: `meyay-email-mcp imap-password --account yahoo`, from any folder.
+
 Paste the password when asked. It is not shown. The script signs in to both servers and saves the password, encrypted, only if that works.
 
 ## 4. Enable the account
 
-Set `"enabled": true` and restart:
+Set `"enabled": true` and restart the server (`meyay-email-mcp start`, or with Docker):
 
 ```bash
 docker compose restart meyay-email-mcp

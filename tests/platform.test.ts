@@ -95,6 +95,8 @@ test('the npm package has one command for the server, the CLI and the sign-in sc
   assert.match(run('start').output, /server_start_failed.*init/);
   assert.equal(run('init').status, 0);
   assert.equal(run('key', 'list').status, 0);
+  // As PowerShell passes on an unquoted work,hotmail
+  assert.match(run('key', 'add', 'bot', '--accounts', 'work hotmail').output, /"accounts": \[\s*"work",\s*"hotmail"\s*\]/);
   assert.match(run('hotmail-oauth').output, /--email/);
   assert.match(run('imap-password').output, /Usage: imap-password/);
   assert.match(run('m365-account').output, /Usage: m365-account/);

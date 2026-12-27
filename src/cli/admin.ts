@@ -57,10 +57,8 @@ function getFlag(flags: Map<string, string[]>, name: string): string | undefined
 function getListFlag(flags: Map<string, string[]>, name: string): string[] | undefined {
   const vals = flags.get(name);
   if (!vals) return undefined;
-  return vals
-    .flatMap((v) => v.split(','))
-    .map((s) => s.trim())
-    .filter(Boolean);
+  // PowerShell turns an unquoted a,b into "a b" when it runs npm or an installed command
+  return vals.flatMap((v) => v.split(/[\s,]+/)).filter(Boolean);
 }
 
 function printHelp(): void {
@@ -147,7 +145,7 @@ async function main() {
     const exposed = findExposedFiles(home);
     if (exposed.length > 0) console.warn(`Warning: other users of this computer can read ${exposed.join(', ')}.`);
     if (created.includes('config/accounts.json')) {
-      console.log('Next: add your accounts to config/accounts.json there, then run `password set`.');
+      console.log('Next: add your accounts to config/accounts.json there, then run this CLI with `password set`.');
     }
     return;
   }
@@ -278,7 +276,7 @@ async function main() {
           return;
         }
         if (keys.length === 0) {
-          console.log('No API keys found. Create one with: key add <clientId> --preset triage-bot');
+          console.log('No API keys found. Create one by running this CLI with: key add <clientId> --accounts <alias> --preset triage-bot');
           return;
         }
         for (const k of keys) {
