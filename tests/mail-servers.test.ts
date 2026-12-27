@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import fs from 'node:fs';
 import net, { type AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import tls from 'node:tls';
 import { createCertificate } from '../src/auth/certificate.js';
 import { parseAccount } from '../src/config.js';
 import { ImapProvider } from '../src/providers/imap-provider.js';
 import { ImapSession, type AccessTokens } from '../src/providers/imap-session.js';
+import { tlsOptions } from '../src/providers/mail-tls.js';
 import type { ImapAccountConfig } from '../src/types.js';
 
 const EMAIL = 'me@x.test';
@@ -223,6 +227,26 @@ test('finds out whether the servers look at the address', async (t) => {
     const { account } = await mailServers(t, { tokens: ['t'], checksAddress });
     assert.equal(await ImapSession.checksAddress(account(), 't'), checksAddress);
   }
+});
+
+test('a certificate of the account comes on top of NODE_EXTRA_CA_CERTS, also in older Node.js', (t) => {
+  const [extra, own] = [createCertificate('extra', 2).certificate.trim(), createCertificate('own', 2).certificate.trim()];
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-ca-')), 'extra.pem');
+  fs.writeFileSync(file, extra);
+  const { getCACertificates } = tls;
+  const before = process.env.NODE_EXTRA_CA_CERTS;
+  t.after(() => {
+    Object.assign(tls, { getCACertificates });
+    if (before === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
+    else process.env.NODE_EXTRA_CA_CERTS = before;
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  });
+  Object.assign(tls, { getCACertificates: undefined });
+  process.env.NODE_EXTRA_CA_CERTS = file;
+  const trusted = () => tlsOptions({ tlsCertificate: own } as ImapAccountConfig)!.ca as string[];
+  assert.deepEqual(trusted().slice(-2), [extra, own]);
+  process.env.NODE_EXTRA_CA_CERTS = `${file}.missing`;
+  assert.equal(trusted().length, tls.rootCertificates.length + 1);
 });
 
 test('a refused password is not tried again at once', async (t) => {

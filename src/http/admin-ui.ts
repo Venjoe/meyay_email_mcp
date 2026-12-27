@@ -507,7 +507,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
         <div class="field">
           <label class="check-item" style="display:inline-flex;"><input id="afAutoCc" type="checkbox"><span>发信时自动抄送给自己</span></label>
         </div>
-        <div id="afServerNote" class="muted hidden">修改服务器、额外信任的证书或 OAuth 应用后，已保存的登录会被删除，需要重新登录。</div>
+        <div id="afServerNote" class="muted hidden">修改服务器、额外信任的证书、OAuth 应用或权限范围后，已保存的登录会被删除，需要重新登录。</div>
         <div class="row" style="justify-content:flex-end;margin-top:16px;">
           <button class="btn" type="button" id="cancelAccountModalBtn">取消</button>
           <button class="btn btn-primary" type="submit" id="saveAccountBtn">保存</button>

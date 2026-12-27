@@ -59,7 +59,11 @@ const certificateSchema = z.string().max(50_000).transform((text, ctx) => {
 });
 
 /** The client secret and the refresh token are sent there. */
-const httpsUrl = z.string().refine((value) => URL.canParse(value) && new URL(value).protocol === 'https:', 'must be an https:// address');
+const httpsUrl = z.string().refine((value) => {
+  if (!URL.canParse(value)) return false;
+  const { protocol, username, password } = new URL(value);
+  return protocol === 'https:' && !username && !password;
+}, 'must be an https:// address without a user name or password');
 const securitySchema = z.enum(['tls', 'starttls']).optional();
 
 const imapPasswordSchema = z.object({

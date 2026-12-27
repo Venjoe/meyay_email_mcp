@@ -459,7 +459,7 @@ test('IMAP with OAuth: a code or a page, and only what both mail servers accept 
     tokenUrl: 'https://id.x.test/token', deviceUrl: 'https://id.x.test/device',
   };
   const add = (change: object) => call('POST', '/accounts', { alias: 'own', provider: 'imap_oauth', settings: { ...settings, ...change } });
-  for (const bad of [{ tokenUrl: 'http://id.x.test/token' }, { deviceUrl: null }, { scopes: ' ' }, { authorizeUrl: 'javascript:alert(1)' }]) {
+  for (const bad of [{ tokenUrl: 'http://id.x.test/token' }, { deviceUrl: null }, { scopes: ' ' }, { tokenUrl: 'https://c:s@id.x.test/token' }, { authorizeUrl: 'javascript:alert(1)' }]) {
     assert.equal((await add(bad)).status, 400, JSON.stringify(bad));
   }
   const added = await add({});
@@ -517,8 +517,10 @@ test('IMAP with OAuth: a code or a page, and only what both mail servers accept 
   const [url, form] = sent.at(-1)!;
   assert.equal(url, 'https://id.x.test/token');
   assert.deepEqual(Object.fromEntries(form), { client_id: 'my_app', client_secret: 'hush', grant_type: 'refresh_token', refresh_token: 'rt' });
-  accounts.update('own', { tokenUrl: 'https://evil.test/token' });
   const count = sent.length;
+  accounts.update('own', { scopes: ['mail'] });
+  await assert.rejects(token(), { code: 'MISSING_REFRESH_TOKEN' });
+  accounts.update('own', { scopes: ['mail', 'offline_access'], tokenUrl: 'https://evil.test/token' });
   await assert.rejects(token(), { code: 'MISSING_REFRESH_TOKEN' });
   assert.equal(sent.length, count);
   accounts.update('own', { tokenUrl: settings.tokenUrl });

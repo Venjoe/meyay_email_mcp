@@ -56,7 +56,10 @@ export function signInServers(account: ImapAccountConfig): string {
   const parts = [`${account.imapHost}:${account.imapPort} ${account.smtpHost}:${account.smtpPort}`.toLowerCase()];
   // Whoever has the key of a trusted certificate can pose as the server
   if (account.tlsCertificate) parts.push(crypto.createHash('sha256').update(account.tlsCertificate).digest('hex'));
-  if (account.provider === 'imap_oauth') parts.push(account.clientId, account.tokenUrl, account.deviceUrl ?? '');
+  if (account.provider === 'imap_oauth') {
+    // With other scopes the old permissions would stay in use
+    parts.push(account.clientId, account.tokenUrl, account.deviceUrl ?? '', ...account.scopes);
+  }
   return parts.join(' ');
 }
 

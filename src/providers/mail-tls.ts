@@ -1,4 +1,5 @@
 import { X509Certificate } from 'node:crypto';
+import fs from 'node:fs';
 import tls from 'node:tls';
 import type { ImapAccountConfig, MailSecurity } from '../types.js';
 
@@ -9,6 +10,18 @@ export const smtpSecurity = (account: ImapAccountConfig): MailSecurity =>
   account.smtpSecurity ?? (account.smtpPort === 465 ? 'tls' : 'starttls');
 
 const certificatesOf = (pem: string) => pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+
+/** What Node.js trusts by itself. Before 22.15 it does not tell. */
+function usualAuthorities(): string[] {
+  if (tls.getCACertificates) return tls.getCACertificates('default');
+  const extra = process.env.NODE_EXTRA_CA_CERTS;
+  try {
+    return [...tls.rootCertificates, ...(extra ? certificatesOf(fs.readFileSync(extra, 'utf8')) : [])];
+  } catch {
+    // Node.js ignores a file that it cannot read, too
+    return [...tls.rootCertificates];
+  }
+}
 
 /**
  * TLS options that also trust the certificates of the account, which can be an authority or the server's own.
@@ -21,7 +34,7 @@ export function tlsOptions(account: ImapAccountConfig): tls.ConnectionOptions | 
   const fingerprints = own.map((pem) => new X509Certificate(pem).fingerprint256);
   return {
     // Setting `ca` replaces the usual authorities, including those of NODE_EXTRA_CA_CERTS
-    ca: [...(tls.getCACertificates?.('default') ?? tls.rootCertificates), ...own],
+    ca: [...usualAuthorities(), ...own],
     allowPartialTrustChain: true,
     checkServerIdentity: (host, certificate) =>
       fingerprints.includes(certificate.fingerprint256) ? undefined : tls.checkServerIdentity(host, certificate),
