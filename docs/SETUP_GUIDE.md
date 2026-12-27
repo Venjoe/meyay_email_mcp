@@ -78,7 +78,7 @@ docker compose up -d --build
 
 ### Mailboxes
 
-Mailboxes are added, changed and removed while the server runs; no restart is needed. The Web console has a tab for this (**邮箱账户**), which also signs in to every type of mailbox, and the CLI does the same with `account sign-in`. A sign-in is stored only after it opened the right mailbox. If a provider later refuses it, the console shows a warning and `/health` reports the account as not ready until somebody signs in again. When the IMAP or SMTP server of an account changes, its app password is deleted and has to be entered again. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
+Mailboxes are added, changed and removed while the server runs; no restart is needed. The Web console has a tab for this (**邮箱账户**), which also signs in to every type of mailbox, and the CLI does the same with `account sign-in`, or for Microsoft 365 certificates with `m365-account` (section 4). A sign-in is stored only after it opened the right mailbox. If a provider later refuses it, the console shows a warning and `/health` reports the account as not ready until somebody signs in again. When the IMAP or SMTP server of an account changes, its app password is deleted and has to be entered again. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
 
 ```bash
 docker compose exec meyay-email-mcp meyay-email-mcp account list

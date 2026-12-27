@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import readline from 'node:readline/promises';
-import type { AccountConfig } from '../types.js';
+import type { StoredAccount } from '../db/account-store.js';
 import type { Operator, SignIns } from '../services/sign-in.js';
 
 const operator: Operator = { actor: 'cli:local', isAllowed: () => true };
@@ -45,7 +45,7 @@ async function ask(prompt: string): Promise<string> {
 }
 
 /** `account sign-in`: the same as in the web console, for computers without a browser. */
-export async function signIn(signIns: SignIns, account: AccountConfig, clientFile?: string): Promise<void> {
+export async function signIn(signIns: SignIns, { config: account, version }: StoredAccount, clientFile?: string): Promise<void> {
   const { alias, email } = account;
   if (clientFile !== undefined && account.provider !== 'gmail_oauth') throw new Error('--client is only for Gmail accounts.');
 
@@ -57,17 +57,18 @@ export async function signIn(signIns: SignIns, account: AccountConfig, clientFil
     console.error(`It will be sent to ${account.imapHost} and ${account.smtpHost}. Press Ctrl+C if these are not the servers of your provider.`);
     const password = await readHidden(`App password for ${email} (not shown): `);
     console.error('Signing in ...');
-    await signIns.savePassword(alias, password, operator);
+    await signIns.savePassword(alias, password, operator, version);
   } else {
     let started: { id: string };
     if (account.provider === 'graph_delegated_oauth') {
-      const code = await signIns.startMicrosoft(alias, operator);
+      const code = await signIns.startMicrosoft(alias, operator, version);
       started = code;
       console.error(`Open ${code.verificationUri} in any browser, enter the code ${code.userCode} and sign in as ${email}.\nWaiting ...`);
       await code.finished;
     } else {
       // Nothing listens there. The browser shows the address, which is all that is needed
-      const start = (clientJson?: string) => signIns.startGoogle(alias, operator, { clientJson, redirectUri: 'http://127.0.0.1:8765/' });
+      const redirectUri = 'http://127.0.0.1:8765/';
+      const start = (clientJson?: string) => signIns.startGoogle(alias, operator, { clientJson, redirectUri, seenVersion: version });
       const google = await start(clientFile === undefined ? undefined : fs.readFileSync(clientFile, 'utf8')).catch(async (err) => {
         if (err.code !== 'MISSING_GOOGLE_CLIENT' || !process.stdin.isTTY) throw err;
         // In a container the file is out of reach. Google writes it as one line

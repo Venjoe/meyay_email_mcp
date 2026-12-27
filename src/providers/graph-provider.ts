@@ -226,7 +226,8 @@ export class GraphMailProvider implements MailProvider {
 
   async healthCheck(): Promise<{ ok: boolean; detail: string }> {
     const ready = this.tokenProvider.checkReadiness();
-    if (!ready.ok) return ready;
+    // A refused sign-in is tried again, since the reason may be gone. An expired certificate stays expired
+    if (!ready.ok && (!ready.expired || ready.expiresAt)) return ready;
     try {
       await this.request<{ id: string }>('GET', `${this.mailboxPrefix}/mailFolders/inbox?$select=id`);
       return { ok: true, detail: 'Connected to Microsoft Graph mailbox' };

@@ -271,7 +271,7 @@ async function main() {
           import('./sign-in.js'),
         ]);
         const connect = (account: typeof current) => createConnection(account, credentials, config);
-        await signIn(new SignIns({ accounts: accountStore, audit: auditStore, credentials, accountAdmin: () => admin, connect }), current, getFlag(flags, 'client'));
+        await signIn(new SignIns({ accounts: accountStore, audit: auditStore, credentials, accountAdmin: () => admin, connect }), accountStore.getStored(current.alias), getFlag(flags, 'client'));
         return;
       }
       if (sub === 'test') {

@@ -910,6 +910,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     CERTIFICATE_CHANGED: '刚才又生成了新的证书，没有做任何改动。请关闭后重新打开，登记现在显示的证书。',
     CERTIFICATE_REFUSED: '用这个证书打不开邮箱，没有做任何改动。刚登记的证书和权限可能要等几分钟才生效。',
     INVALID_ID: '租户 ID 或客户端 ID 的格式不对。',
+    SIGN_IN_SHARED: '另一个账户也用同一个凭据名保存登录，继续会覆盖它，所以没有保存。请先给这个账户换一个凭据名。',
     TOO_MANY_SIGN_INS: '尝试太频繁，请一分钟后再试。',
     MISSING_MASTER_KEY: '服务器没有设置 CREDENTIALS_MASTER_KEY，不能保存登录凭据。',
   };

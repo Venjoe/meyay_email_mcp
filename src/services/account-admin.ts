@@ -278,15 +278,17 @@ export class AccountAdmin {
   /**
    * Switches to the certificate of prepareCertificate(), after it was registered for this app. The account is
    * saved first: whatever fails after that, both pairs are there and its thumbprint names the right one.
+   * `check` can still refuse by throwing, after waiting for others.
    */
   async enableCertificate(
     alias: string,
     ids: { tenantId: string; clientId: string },
-    expected: { thumbprint?: string; seenVersion?: string } = {}
+    expected: { thumbprint?: string; seenVersion?: string; check?: () => void } = {}
   ): Promise<AccountConfig> {
     const { credentials, key } = this.certificateEntry(alias);
     const switchOver = () =>
       credentials.update(key, async (current) => {
+        expected.check?.();
         const certificate = current?.next?.certificate ?? current?.certificate;
         if (!certificate) throw new AppError('MISSING_CERT_KEY', `There is no certificate for '${alias}'; run 'cert ${alias}' first.`, 409);
         if (expected.thumbprint !== undefined && thumbprint(certificate) !== expected.thumbprint) {

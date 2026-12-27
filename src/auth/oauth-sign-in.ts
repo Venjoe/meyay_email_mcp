@@ -61,8 +61,14 @@ export interface DeviceCode {
 const microsoftUrl = (app: MicrosoftApp, endpoint: string) =>
   `https://login.microsoftonline.com/${encodeURIComponent(app.tenantId)}/oauth2/v2.0/${endpoint}`;
 
+/** Needed for the refresh token and to see which mailbox signed in, whatever scopes the account has for its work. */
+const SIGN_IN_SCOPES = ['offline_access', 'https://graph.microsoft.com/User.Read'];
+
 export async function requestDeviceCode(app: MicrosoftApp): Promise<DeviceCode> {
-  const answer = await post('Microsoft', microsoftUrl(app, 'devicecode'), { client_id: app.clientId, scope: app.scopes.join(' ') });
+  const short = (scope: string) => scope.toLowerCase().replace('https://graph.microsoft.com/', '');
+  const missing = SIGN_IN_SCOPES.filter((scope) => !app.scopes.some((own) => short(own) === short(scope)));
+  const scope = [...app.scopes, ...missing].join(' ');
+  const answer = await post('Microsoft', microsoftUrl(app, 'devicecode'), { client_id: app.clientId, scope });
   const { user_code: userCode, verification_uri: verificationUri, device_code: deviceCode, interval, expires_in: expiresIn } = answer.body;
   if (!answer.ok || !userCode || !deviceCode || !String(verificationUri).startsWith('https://')) throw refusal('Microsoft', answer);
   return {

@@ -108,6 +108,18 @@ test('an app password is stored only after it worked, and appears nowhere', asyn
   assert.equal((await call('POST', '/accounts/work/password', { version: version('work'), password: SECRET })).status, 200);
   assert.deepEqual(actions().map((log) => log.status).reverse(), ['error', 'error', 'ok', 'error', 'ok']);
 
+  // Nothing is left behind if the password cannot be saved
+  const file = path.join(dir, 'credentials.enc');
+  const intact = fs.readFileSync(file);
+  const second = () => call('POST', '/accounts', { alias: 'second', provider: 'imap_password', settings: { ...settings, email: 'b@x.test' }, password: SECRET });
+  fs.writeFileSync(file, '{}');
+  assert.equal((await second()).status, 500);
+  fs.writeFileSync(file, intact);
+  const failing = t.mock.method(fs, 'renameSync', () => { throw new Error('disk full'); });
+  assert.equal((await second()).status, 500);
+  failing.mock.restore();
+  assert.deepEqual(accounts.list().map((a) => a.alias), ['work']);
+
   // A broken request, of which the parser quotes a part
   const broken = await realFetch(`${origin}/admin/api/accounts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: `{"password": ${SECRET}` });
   assert.equal(broken.status, 400);
@@ -247,6 +259,55 @@ test('Google: the browser comes back by itself or with a pasted address', async 
   assert.equal((await start(JSON.stringify({ web: { client_id: 'w', client_secret: 's' } }))).body.code, 'INVALID_GOOGLE_CLIENT');
 });
 
+test('a sign-in that was cancelled, replaced or would hit another mailbox stores nothing', async (t) => {
+  const { call, credentials, version, accountAdmin, signIns } = await setup(t);
+  accountAdmin('test').add({ alias: 'gmail', provider: 'gmail_oauth', email: 'me@gmail.test' });
+  let asked = () => {};
+  let release = () => {};
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/profile')) return Response.json({ emailAddress: 'me@gmail.test' });
+    asked();
+    await new Promise<void>((resolve) => (release = resolve));
+    return Response.json({ access_token: 'at', refresh_token: 'rt', scope: GMAIL_SCOPE });
+  });
+  const operator = { actor: 'test', isAllowed: () => true };
+  const options = { clientJson: JSON.stringify({ installed: { client_id: 'c', client_secret: 's' } }), redirectUri: 'http://127.0.0.1:1/' };
+  for (const giveUp of [(id: string) => signIns.cancel('gmail', id), () => signIns.startGoogle('gmail', operator, options)]) {
+    const { id } = await signIns.startGoogle('gmail', operator, options);
+    const isAsked = new Promise<void>((resolve) => (asked = resolve));
+    const finished = signIns.finishGoogle(id, `http://127.0.0.1:1/?code=c&state=${id}`);
+    await isAsked;
+    await giveUp(id);
+    release();
+    await assert.rejects(finished, { code: 'SIGN_IN_NOT_FOUND' });
+    assert.equal(credentials.has('gmail'), false);
+  }
+
+  accountAdmin('test').add({ alias: 'old', provider: 'gmail_oauth', email: 'old@gmail.test', credentialKey: 'gmail', enabled: false });
+  const shared = await call('POST', '/accounts/old/google', { version: version('old'), clientJson: options.clientJson });
+  assert.equal(shared.body.code, 'SIGN_IN_SHARED');
+});
+
+test('a sign-in asks for what it needs, and a refused one is tried again by the test', async (t) => {
+  const { credentials, accounts, accountAdmin, signIns } = await setup(t);
+  const scopes = ['https://graph.microsoft.com/Mail.ReadWrite', 'User.Read'];
+  const account = accountAdmin('test').add({ alias: 'hot', provider: 'graph_delegated_oauth', email: 'me@hotmail.test', clientId: 'app', scopes });
+  await credentials.set('hot', { refreshToken: 'rt', accountHint: 'me@hotmail.test', refusedAt: 'x', updatedAt: '' });
+  let scope: string | null = null;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (String(url).endsWith('/devicecode')) {
+      scope = new URLSearchParams(String(init.body)).get('scope');
+      return Response.json({ error: 'stop' }, { status: 400 });
+    }
+    return String(url).endsWith('/token') ? Response.json({ access_token: 'at', refresh_token: 'rt2' }) : Response.json({ id: 'inbox' });
+  });
+  await assert.rejects(signIns.startMicrosoft('hot', { actor: 'test', isAllowed: () => true }, accounts.getStored('hot').version), { code: 'SIGN_IN_FAILED' });
+  assert.equal(scope, `${scopes.join(' ')} offline_access`);
+  const { provider } = createConnection(account, credentials, { gmailBaseUrl: 'https://g.test', graphBaseUrl: 'https://m.test', defaultMaxMessageChars: 1000 });
+  assert.equal((await provider.healthCheck()).ok, true);
+  assert.equal((await credentials.get('hot'))!.refusedAt, undefined);
+});
+
 test('a certificate counts only after it opened the mailbox', async (t) => {
   const { call, accounts, credentials, version, accountAdmin, mailbox } = await setup(t);
   accountAdmin('test').add({ alias: 'org', provider: 'graph_app_cert', email: 'me@org.test' });
@@ -267,6 +328,13 @@ test('a certificate counts only after it opened the mailbox', async (t) => {
   const account = accounts.get('org') as GraphAppCertAccountConfig;
   assert.deepEqual([account.enabled, account.certThumbprint, account.clientId], [true, created.thumbprint, ids.clientId.toLowerCase()]);
   assert.equal((await get()).inUse, true);
+
+  // Logged out while waiting for the lock
+  await assert.rejects(
+    accountAdmin('test').enableCertificate('org', { tenantId: 'other', clientId: 'other' }, { check: () => { throw new AppError('SESSION_EXPIRED', '', 403); } }),
+    { code: 'SESSION_EXPIRED' }
+  );
+  assert.equal((accounts.get('org') as GraphAppCertAccountConfig).tenantId, ids.tenantId);
 
   const renewed = await get(true);
   assert.equal(renewed.inUse, false);

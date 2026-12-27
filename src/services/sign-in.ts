@@ -92,11 +92,29 @@ export class SignIns {
     if (account.config.provider !== provider) {
       throw new AppError('INVALID_ACCOUNT', `'${account.config.alias}' is not a ${provider} account.`, 400);
     }
+    this.assertUnshared(account.config);
     return account as StoredAccount & { config: Provider<P> };
   }
 
   private changed({ config }: StoredAccount): AppError {
     return new AppError('ACCOUNT_CHANGED', `'${config.alias}' was changed or replaced meanwhile. Nothing was saved.`, 409);
+  }
+
+  /** Accounts of earlier versions can share an entry of the credential store. Another mailbox must not lose its sign-in. */
+  private assertUnshared(account: AccountConfig): void {
+    const key = 'credentialKey' in account ? account.credentialKey : undefined;
+    const app = (a: AccountConfig) =>
+      JSON.stringify([a.provider, a.email.toLowerCase(), 'clientId' in a && a.clientId, a.provider === 'imap_password' && passwordServers(a)]);
+    const other = this.accounts.list().find(
+      (a) => key && 'credentialKey' in a && a.credentialKey === key && a.alias !== account.alias && app(a) !== app(account)
+    );
+    if (!other) return;
+    throw new AppError(
+      'SIGN_IN_SHARED',
+      `'${account.alias}' and '${other.alias}' keep their sign-ins under the same key '${key}', so this would replace the one of '${other.alias}'. ` +
+        `Nothing was saved. Give this account a key of its own: account update ${account.alias} --credential-key NAME`,
+      409
+    );
   }
 
   private assertAllowed(operator: Operator): void {
@@ -113,11 +131,13 @@ export class SignIns {
     });
   }
 
-  private async save(account: StoredAccount, credential: StoredCredential, operator: Operator): Promise<void> {
+  private async save(account: StoredAccount, credential: StoredCredential, operator: Operator, signal?: AbortSignal): Promise<void> {
     const { alias } = account.config;
     if (!('credentialKey' in account.config) || !account.config.credentialKey) throw this.changed(account);
     await this.store().set(account.config.credentialKey, credential, () => {
+      signal?.throwIfAborted();
       this.assertAllowed(operator);
+      this.assertUnshared(account.config);
       if (this.accounts.listStored().find((a) => a.config.alias === alias)?.version !== account.version) throw this.changed(account);
     });
   }
@@ -157,10 +177,15 @@ export class SignIns {
       throw err;
     }
     let added: AccountConfig | undefined;
-    await this.store().set(account.credentialKey, credential, () => {
-      this.assertAllowed(operator);
-      added = admin.add(input);
-    });
+    try {
+      await this.store().set(account.credentialKey, credential, () => {
+        this.assertAllowed(operator);
+        added = admin.add(input);
+      });
+    } catch (err) {
+      if (added) await admin.remove(added.alias);
+      throw err;
+    }
     this.record(operator, account.alias, 'password');
     return added!;
   }
@@ -170,7 +195,7 @@ export class SignIns {
   private open(account: StoredAccount, operator: Operator, expiresAt: number, google?: GoogleSignIn): { id: string; flow: Flow } {
     for (const [id, other] of this.flows) {
       const isSame = other.account.config.alias === account.config.alias;
-      if (isSame && other.state.status === 'waiting') other.abort.abort();
+      if (isSame) other.abort.abort();
       if (isSame || Date.now() > other.expiresAt + KEEP_MS) this.flows.delete(id);
     }
     const flow: Flow = { account, operator, expiresAt, google, state: { status: 'waiting' }, abort: new AbortController() };
@@ -184,8 +209,7 @@ export class SignIns {
     const { alias } = flow.account.config;
     try {
       const credential = await task();
-      flow.abort.signal.throwIfAborted();
-      await this.save(flow.account, credential, flow.operator);
+      await this.save(flow.account, credential, flow.operator, flow.abort.signal);
       flow.state = { status: 'done' };
       this.record(flow.operator, alias, method);
     } catch (err) {
@@ -209,7 +233,7 @@ export class SignIns {
   /** Gives up a sign-in that nobody waits for any more. */
   cancel(alias: string, id: string): void {
     const flow = this.flows.get(id);
-    if (!flow || flow.account.config.alias.toLowerCase() !== alias.toLowerCase() || flow.state.status !== 'waiting') return;
+    if (!flow || flow.account.config.alias.toLowerCase() !== alias.toLowerCase() || !['waiting', 'checking'].includes(flow.state.status)) return;
     flow.abort.abort();
     this.flows.delete(id);
   }
@@ -292,8 +316,8 @@ export class SignIns {
       if (!result.ok) {
         throw new AppError('CERTIFICATE_REFUSED', `The mailbox could not be opened with this certificate, so nothing was changed. ${result.detail}`, 409);
       }
-      this.assertAllowed(operator);
-      return await this.accountAdmin(operator.actor).enableCertificate(alias, settings, { thumbprint: ids.thumbprint, seenVersion });
+      const check = () => this.assertAllowed(operator);
+      return await this.accountAdmin(operator.actor).enableCertificate(alias, settings, { thumbprint: ids.thumbprint, seenVersion, check });
     } catch (err) {
       this.record(operator, config.alias, 'certificate', failure(err));
       throw err;

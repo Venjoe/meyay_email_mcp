@@ -172,7 +172,8 @@ export class GmailProvider implements MailProvider {
 
   async healthCheck(): Promise<{ ok: boolean; detail: string }> {
     const ready = this.tokenProvider.checkReadiness();
-    if (!ready.ok) return ready;
+    // A refused sign-in is tried again, since the reason may be gone
+    if (!ready.ok && !ready.expired) return ready;
     try {
       const profile = await this.request<{ emailAddress?: string }>('GET', '/profile');
       if (profile.emailAddress?.toLowerCase() !== this.email.toLowerCase()) {

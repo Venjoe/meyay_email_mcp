@@ -130,8 +130,9 @@ export class EncryptedCredentialStore {
   async set(key: string, credential: StoredCredential, check?: () => void): Promise<void> {
     return this.withLock(async () => {
       await withFileLock(this.filePath, async () => {
-        check?.();
+        // First, so that nothing is done by `check` if the file cannot be read
         const map = this.readMapSync();
+        check?.();
         map[key] = credential;
         this.writeMapAtomicSync(map);
       });
