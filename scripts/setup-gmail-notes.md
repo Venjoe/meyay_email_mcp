@@ -17,7 +17,11 @@ Personal mode only lets the account that created the project sign in, which is w
 
 ## 2. Add the account
 
-Add the `gmail` entry from `config/accounts.example.json` to `config/accounts.json`, with your address and `"enabled": true`. Accounts are read at startup, so the change takes effect with the restart in step 3.
+```bash
+docker compose exec meyay-email-mcp meyay-email-mcp account add gmail --provider gmail_oauth --email you@gmail.com
+```
+
+With the npm package: `meyay-email-mcp account add …`. If you choose another alias, use it for `--credential-key` in step 3 too.
 
 ## 3. Sign in
 
@@ -36,10 +40,10 @@ meyay-email-mcp gmail-oauth login --client client_secret_XXXX.json --email you@g
 
 If the server is another computer, install the package on both and put the second command behind SSH: `… | ssh <server> 'meyay-email-mcp gmail-oauth store --credential-key gmail --email you@gmail.com'`.
 
-Nothing is saved if you sign in with a different account or do not grant the Gmail permission. Then restart the server (`meyay-email-mcp start`, or with Docker):
+Nothing is saved if you sign in with a different account or do not grant the Gmail permission. Check the result; no restart is needed:
 
 ```bash
-docker compose restart meyay-email-mcp
+docker compose exec meyay-email-mcp meyay-email-mcp account test gmail
 ```
 
 Finally, delete the downloaded JSON file or move it to your password manager.
@@ -60,6 +64,6 @@ Finally, delete the downloaded JSON file or move it to your password manager.
 ## Troubleshooting
 
 - **`OAUTH_REFRESH_FAILED`**: the authorization was revoked or expired, for example after a password change. Repeat step 3.
-- **`CREDENTIAL_ACCOUNT_MISMATCH`**: the stored sign-in belongs to a different address than the one in `accounts.json`.
+- **`CREDENTIAL_ACCOUNT_MISMATCH`**: the stored sign-in belongs to a different address than the one of the account (`account list`).
 - **`client_user_mismatch` in the browser**: you are signed in with a different Google account than the one that created the project.
 - **`GMAIL_API_ERROR`**: see `docker compose logs meyay-email-mcp | grep gmail_request_failed`. A message about the API being disabled means step 1.4 is missing.

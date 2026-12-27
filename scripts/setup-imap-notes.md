@@ -10,21 +10,26 @@ For Yahoo, open <https://login.yahoo.com/account/security>, choose the option to
 
 ## 2. Add the account
 
-Add the `yahoo` entry from `config/accounts.example.json` to `config/accounts.json` with your address. Leave `"enabled": false` for now.
+```bash
+docker compose exec meyay-email-mcp meyay-email-mcp account add yahoo --provider imap_password \
+  --email you@yahoo.com --imap-host imap.mail.yahoo.com --smtp-host smtp.mail.yahoo.com
+```
 
-| Field | Meaning |
+With the npm package: `meyay-email-mcp account add …`. `account update yahoo` takes the same settings later.
+
+| Setting | Meaning |
 | --- | --- |
-| `email` | Address of the mailbox, also used as the user name |
-| `imapHost`, `imapPort` | IMAP server; TLS from the start (default port 993) |
-| `smtpHost`, `smtpPort` | SMTP server; 465 (default) uses TLS from the start, any other port requires STARTTLS |
-| `credentialKey` | Name of the entry in the encrypted credential store |
-| `trustedAuthservId` | Optional. Name of the receiving mail server, needed for allowlist protection; see below |
+| `--email` | Address of the mailbox, also used as the user name |
+| `--imap-host`, `--imap-port` | IMAP server; TLS from the start (default port 993) |
+| `--smtp-host`, `--smtp-port` | SMTP server; 465 (default) uses TLS from the start, any other port requires STARTTLS |
+| `--credential-key` | Optional. Name of the entry in the encrypted credential store, by default the alias |
+| `--trusted-authserv-id` | Optional. Name of the receiving mail server, needed for allowlist protection; see below |
 
 ### Trusting the server's sender checks
 
-The allowlist only protects senders whose domain the receiving server has verified. It reports this in an `Authentication-Results` header, but a sender can put a forged one into the message. Without `trustedAuthservId` the server therefore trusts none of them: allowlisted mail is reported as `matched_allowlist_unverified` and can be moved to junk or trash.
+The allowlist only protects senders whose domain the receiving server has verified. It reports this in an `Authentication-Results` header, but a sender can put a forged one into the message. Without `--trusted-authserv-id` the server therefore trusts none of them: allowlisted mail is reported as `matched_allowlist_unverified` and can be moved to junk or trash.
 
-To turn the protection on, open the source of a few received messages from different senders. The **topmost** `Authentication-Results` header starts with the name of the server that added it, e.g. `Authentication-Results: mx1.mail.example.com; dkim=pass ...`. Set `trustedAuthservId` to that name, or to a parent domain such as `mail.example.com` if the first part varies. Only do this if your provider adds the header to every message and removes incoming ones that carry its own name.
+To turn the protection on, open the source of a few received messages from different senders. The **topmost** `Authentication-Results` header starts with the name of the server that added it, e.g. `Authentication-Results: mx1.mail.example.com; dkim=pass ...`. Set `--trusted-authserv-id` to that name, or to a parent domain such as `mail.example.com` if the first part varies. Only do this if your provider adds the header to every message and removes incoming ones that carry its own name.
 
 ## 3. Store the app password
 
@@ -38,13 +43,13 @@ With the npm package: `meyay-email-mcp imap-password --account yahoo`, from any 
 
 Paste the password when asked. It is not shown. The script signs in to both servers and saves the password, encrypted, only if that works.
 
-## 4. Enable the account
-
-Set `"enabled": true` and restart the server (`meyay-email-mcp start`, or with Docker):
+## 4. Test the account
 
 ```bash
-docker compose restart meyay-email-mcp
+docker compose exec meyay-email-mcp meyay-email-mcp account test yahoo
 ```
+
+A running server uses the account at once.
 
 API keys with an explicit account list also need the new alias. See `docs/ADMIN_GUIDE.md`.
 

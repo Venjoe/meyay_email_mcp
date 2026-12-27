@@ -66,6 +66,8 @@ export interface MailProvider {
   readonly providerType: AccountProviderType;
 
   healthCheck(): Promise<{ ok: boolean; detail: string }>;
+  /** Closes open connections after the running operations, when the account is removed or changed. */
+  close?(): Promise<void>;
   listFolders(): Promise<FolderInfo[]>;
   listMessages(filter: ListMessagesFilter): Promise<ListMessagesResult>;
   getMessage(

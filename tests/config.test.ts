@@ -3,11 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, readAccountsFile } from '../src/config.js';
 
-test('example config files load, and no insecure defaults are applied', () => {
+test('the example clients file loads, and no insecure defaults are applied', () => {
   const config = loadConfig({
-    ACCOUNTS_CONFIG_PATH: 'config/accounts.example.json',
     CLIENTS_CONFIG_PATH: 'config/clients.example.json',
     SQLITE_DB_PATH: '',
     CREDENTIALS_FILE_PATH: ' ',
@@ -31,10 +30,10 @@ test('only one enabled account per mailbox is accepted', () => {
   });
   const load = (...accounts: unknown[]) => {
     fs.writeFileSync(file, JSON.stringify({ accounts }));
-    return loadConfig({ ACCOUNTS_CONFIG_PATH: file, CLIENTS_CONFIG_PATH: 'config/clients.example.json' });
+    return readAccountsFile(file);
   };
   assert.throws(() => load(account('a', 'me@x.test'), account('b', 'ME@x.test')), /Duplicate account email/);
-  assert.equal(load(account('a', 'me@x.test'), account('b', 'me@x.test', false)).accounts.length, 2);
+  assert.equal(load(account('a', 'me@x.test'), account('b', 'me@x.test', false)).length, 2);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -44,7 +43,7 @@ test('IMAP accounts accept a trusted receiving server', () => {
   const load = (trustedAuthservId?: string) => {
     const account = { alias: 'a', email: 'me@x.test', displayName: 'a', provider: 'imap_password', imapHost: 'i', smtpHost: 's', credentialKey: 'a', trustedAuthservId };
     fs.writeFileSync(file, JSON.stringify({ accounts: [account] }));
-    return loadConfig({ ACCOUNTS_CONFIG_PATH: file, CLIENTS_CONFIG_PATH: 'config/clients.example.json' }).accounts[0]!;
+    return readAccountsFile(file)[0]!;
   };
   assert.equal((load('mail.test') as { trustedAuthservId?: string }).trustedAuthservId, 'mail.test');
   assert.equal((load('localhost') as { trustedAuthservId?: string }).trustedAuthservId, 'localhost');
@@ -61,7 +60,7 @@ test('a malformed (non-placeholder) token hash is still rejected', () => {
     JSON.stringify({ clients: [{ clientId: 'a', tokenSha256: 'abc', accounts: ['*'], scopes: ['mail:read'] }] })
   );
   assert.throws(
-    () => loadConfig({ ACCOUNTS_CONFIG_PATH: 'config/accounts.example.json', CLIENTS_CONFIG_PATH: file }),
+    () => loadConfig({ CLIENTS_CONFIG_PATH: file }),
     /64-char hex/
   );
   fs.rmSync(dir, { recursive: true, force: true });

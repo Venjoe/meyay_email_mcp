@@ -22,8 +22,7 @@ test('HTTP /mcp enforces Bearer token RBAC and never exposes direct send_message
   ]);
 
   const mailService = new MailService({
-    accounts: [],
-    providers: new Map(),
+    accounts: { list: () => [], provider: () => undefined },
     policyStore: new PolicyStore(db),
     auditStore: new AuditStore(db),
     draftStore: new DraftStore(db),

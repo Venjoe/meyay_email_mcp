@@ -2,7 +2,7 @@ import { createHttpApp } from './http/app.js';
 import { setUp } from './setup.js';
 
 function main() {
-  const { config, db, adminStore, auditStore, tokenProviders, mailService, authenticator, cleanupTimer } = setUp();
+  const { config, db, adminStore, auditStore, accounts, mailService, authenticator, cleanupTimer } = setUp();
 
   // There is no built-in Web Admin password: it comes from the operator, via env or the local CLI
   const adminStatus = adminStore.ensureBootstrapAdmin(config.adminDefaultUser, config.adminDefaultPassword);
@@ -29,29 +29,12 @@ function main() {
     authenticator,
     mailService,
     allowedCorsOrigins: config.allowedCorsOrigins,
-    readinessCheck: () => {
-      const accounts = config.accounts
-        .filter((a) => a.enabled)
-        .map((a) => {
-          const tp = tokenProviders.get(a.alias.toLowerCase());
-          const status = tp ? tp.checkReadiness() : { ok: false, detail: 'Not initialized' };
-          return {
-            alias: a.alias,
-            provider: a.provider,
-            ok: status.ok,
-            detail: status.detail,
-          };
-        });
-      return {
-        ok: accounts.length === 0 || accounts.every((a) => a.ok),
-        accounts,
-      };
-    },
+    readinessCheck: () => accounts.readiness(),
     admin: {
       enabled: config.adminUiEnabled,
       adminStore,
       auditStore,
-      accounts: config.accounts,
+      listAccounts: () => accounts.list(),
       defaultBindIp: config.bindIp,
       defaultPort: config.port,
       defaultListenHost: config.host,
@@ -80,7 +63,7 @@ function main() {
         configuredPort: networkSettings.port,
         adminUiEnabled: config.adminUiEnabled,
         adminUrl: config.adminUiEnabled ? `http://${networkSettings.bindIp}:${networkSettings.port}/admin` : null,
-        accounts: config.accounts.filter((a) => a.enabled).map((a) => a.alias),
+        accounts: accounts.list().filter((a) => a.enabled).map((a) => a.alias),
         apiKeyCount: adminStore.listApiKeys().length,
       })
     );

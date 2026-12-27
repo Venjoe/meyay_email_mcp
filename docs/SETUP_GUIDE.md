@@ -39,8 +39,7 @@ mkdir -p certs data
 chmod 700 certs data
 
 cp .env.example .env
-cp config/accounts.example.json config/accounts.json
-chmod 600 .env config/accounts.json
+chmod 600 .env
 
 # The container runs as this user, so it can access the private files above
 sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
@@ -71,11 +70,34 @@ CREDENTIALS_MASTER_KEY=<your-32-byte-base64-key>
 
 ---
 
+Then start the server, which the commands in the next sections need. Section 7 covers its network address:
+
+```bash
+docker compose up -d --build
+```
+
+### Mailboxes
+
+Mailboxes are added, changed and removed with the CLI while the server runs; no restart is needed. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
+
+```bash
+docker compose exec meyay-email-mcp meyay-email-mcp account list
+docker compose exec meyay-email-mcp meyay-email-mcp account test work
+docker compose exec meyay-email-mcp meyay-email-mcp account disable work
+docker compose exec meyay-email-mcp meyay-email-mcp account remove work --yes
+```
+
+`help` lists the settings of each type. `account remove` also deletes the stored sign-in, the rules and draft records of the account, and its entry in API keys, so a new account of the same name does not inherit access. Keys for all accounts (`*`) stay as they are, and so do the audit logs and the mailbox itself. A key without any account left can no longer open a mailbox.
+
+**Updating from a version with `config/accounts.json`:** back up `data/` and `config/`. The first start imports the file into the database, once. Later changes to it have no effect (`accounts_file_ignored` in the log); delete it when all accounts work.
+
+---
+
 ## 4. Configure Microsoft 365 Mailboxes (e.g. `work`)
 
 Follow [`scripts/setup-m365-app-notes.md`](../scripts/setup-m365-app-notes.md) for each tenant.
 
-Summary for each tenant:
+Summary for each tenant, after `docker compose exec meyay-email-mcp meyay-email-mcp account add work --provider graph_app_cert --email you@example.com`:
 1. Ensure an Entra ID App Registration exists with Graph **Application permissions**:
    - `Mail.ReadWrite`
    - `Mail.Send`
@@ -87,7 +109,11 @@ Summary for each tenant:
    chmod 600 certs/*.key.pem
    ```
    > **Docker non-root UID note:** The container runs as `APP_UID:APP_GID` from `.env` (default `1000:1000`). Files in `./certs/` must be owned by that user; never make them world-readable.
-5. Fill `tenantId`, `clientId`, `certThumbprint` (SHA-1 hex without colons), and `privateKeyPath` (e.g. `./certs/work.key.pem`) in `config/accounts.json`.
+5. Save the IDs and the certificate's SHA-1 thumbprint (hex without colons), and enable the account:
+   ```bash
+   docker compose exec meyay-email-mcp meyay-email-mcp account update work --tenant-id <tenantId> --client-id <clientId> --cert-thumbprint <thumbprint> --enabled true
+   ```
+   The private key is expected at `./certs/<alias>.key.pem`; `--private-key-path` changes that.
 
 > **Path tip:** In `docker-compose.yml`, `./certs` is mounted to `/app/certs:ro`, and the server runs in `/app`. `./certs/work.key.pem` therefore works with and without Docker.
 
@@ -109,7 +135,10 @@ Personal Microsoft accounts (MSA) do not support App-Only authentication, so Hot
      - `Mail.Send`
      - `User.Read`
      - `offline_access`
-6. Copy the **Application (client) ID** into `config/accounts.json` under the `hotmail` entry (`clientId`).
+6. Add the account with the **Application (client) ID**:
+   ```bash
+   docker compose exec meyay-email-mcp meyay-email-mcp account add hotmail --provider graph_delegated_oauth --email you@hotmail.com --client-id <clientId>
+   ```
 
 ### 5.2 Run the Device Code Authorization Helper
 
@@ -127,11 +156,11 @@ Open the printed Microsoft verification URL, enter the device code, sign in as `
 
 ### 5.3 Gmail (optional)
 
-Follow [`scripts/setup-gmail-notes.md`](../scripts/setup-gmail-notes.md) to create the Google client, sign in and enable the `gmail` account.
+Follow [`scripts/setup-gmail-notes.md`](../scripts/setup-gmail-notes.md) to create the Google client, add the account and sign in.
 
 ### 5.4 Yahoo and other IMAP mailboxes (optional)
 
-Follow [`scripts/setup-imap-notes.md`](../scripts/setup-imap-notes.md) to create an app password, store it encrypted and enable the account.
+Follow [`scripts/setup-imap-notes.md`](../scripts/setup-imap-notes.md) to create an app password, add the account and store the password encrypted.
 
 ---
 
@@ -298,10 +327,10 @@ Print it again after moving the installation or changing the Node.js version, be
 ## 10. Backups, Secret Rotation & Troubleshooting
 
 ### What to back up
-- `./data/email-mcp.db` (SQLite API keys, allowlist/blocklist + audit logs) — use `sqlite3 data/email-mcp.db ".backup /backup/email-mcp.db"`
+- `./data/email-mcp.db` (SQLite accounts, API keys, allowlist/blocklist + audit logs) — use `sqlite3 data/email-mcp.db ".backup /backup/email-mcp.db"`
 - `./data/credentials.enc` (encrypted Hotmail refresh token, Gmail refresh token and OAuth client, IMAP app passwords)
 - `.env` (contains `CREDENTIALS_MASTER_KEY`)
-- `./config/accounts.json`
+- `./certs/` (private keys of Microsoft 365 accounts)
 
 ### Rotating a compromised client token
 Rotate it live; the old token stops working immediately and no restart is needed:
@@ -315,7 +344,7 @@ Or click **Rotate (轮换)** in the Web console. Editing `config/clients.json` d
 - **`403 FORBIDDEN_SCOPE` / `FORBIDDEN_ACCOUNT`**: Client lacks permission for the requested tool or account alias.
 - **`403 ALLOWLIST_PROTECTED`**: A bot tried moving a verified allowlisted sender to `junk`/`trash`. Only override if intentional and authorized.
 - **`409 DRAFT_HASH_MISMATCH`**: Draft changed after review. Call `get_draft`, show the updated draft to the user, and obtain fresh confirmation.
-- **`OAUTH_REFRESH_FAILED` (Hotmail)**: Refresh token was revoked/expired. Re-run `scripts/hotmail-oauth.mjs` and restart the container.
+- **`OAUTH_REFRESH_FAILED` (Hotmail)**: Refresh token was revoked/expired. Re-run `scripts/hotmail-oauth.mjs`.
 - **`OAUTH_REFRESH_FAILED` (Gmail)**: See the troubleshooting section of `scripts/setup-gmail-notes.md`.
 - **`MAIL_AUTH_FAILED`, `SEND_RESULT_UNKNOWN` and other IMAP/SMTP errors**: See the troubleshooting section of `scripts/setup-imap-notes.md`.
 - **`GRAPH_API_ERROR (403)` on Office 365**: Confirm Entra `appRoleAssignments` AND Exchange Application Access Policy both allow that mailbox.

@@ -221,8 +221,7 @@ function setup(authResults = 'spf=pass dkim=pass dmarc=pass', accountOverride: o
   ];
 
   const service = new MailService({
-    accounts,
-    providers: new Map([['work', provider]]),
+    accounts: { list: () => accounts, provider: (alias) => (alias === 'work' ? provider : undefined) },
     policyStore,
     auditStore,
     draftStore,

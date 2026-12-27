@@ -140,7 +140,6 @@ export interface ServerConfig {
   defaultMaxMessageChars: number;
   maxAttachmentBytes: number;
   defaultDailySendLimit: number;
-  accounts: AccountConfig[];
   clients: ClientConfig[];
 }
 

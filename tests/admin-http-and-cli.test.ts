@@ -26,8 +26,7 @@ test('Web admin forces password change on first login, manages live keys, and en
   });
 
   const mailService = new MailService({
-    accounts: [],
-    providers: new Map(),
+    accounts: { list: () => [], provider: () => undefined },
     policyStore: new PolicyStore(db),
     auditStore,
     draftStore: new DraftStore(db),
@@ -45,7 +44,7 @@ test('Web admin forces password change on first login, manages live keys, and en
       enabled: true,
       adminStore,
       auditStore,
-      accounts: [
+      listAccounts: () => [
         {
           alias: 'work',
           email: 'owner@work.example',

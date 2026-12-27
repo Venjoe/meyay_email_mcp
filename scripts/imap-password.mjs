@@ -10,8 +10,11 @@
  */
 import { EncryptedCredentialStore } from '../dist/auth/crypto-store.js';
 import { loadConfig } from '../dist/config.js';
+import { AccountStore } from '../dist/db/account-store.js';
+import { openDatabase } from '../dist/db/database.js';
 import { loadEnvFile } from '../dist/env.js';
 import { ImapSession } from '../dist/providers/imap-session.js';
+import { importAccounts } from '../dist/services/account-admin.js';
 
 function readHidden(prompt) {
   const { stdin, stderr } = process;
@@ -45,8 +48,16 @@ try {
   if (!alias) throw new Error('Usage: imap-password.mjs --account <alias>');
   loadEnvFile();
   const config = loadConfig();
-  const account = config.accounts.find((a) => a.alias.toLowerCase() === alias.toLowerCase());
-  if (account?.provider !== 'imap_password') throw new Error(`accounts.json has no imap_password account '${alias}'.`);
+  const db = openDatabase(config.sqliteDbPath);
+  let account;
+  try {
+    const accounts = new AccountStore(db);
+    importAccounts(accounts, config.accountsConfigPath);
+    account = accounts.get(alias);
+  } finally {
+    db.close();
+  }
+  if (account.provider !== 'imap_password') throw new Error(`'${alias}' is not an imap_password account.`);
   if (!config.credentialsMasterKey) throw new Error('CREDENTIALS_MASTER_KEY is required.');
 
   // Providers display app passwords in groups separated by spaces

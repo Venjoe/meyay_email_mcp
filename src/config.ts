@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ALL_PERMISSION_SCOPES, type AccountConfig, type ClientConfig, type ServerConfig } from './types.js';
+import { ALL_PERMISSION_SCOPES, AppError, type AccountConfig, type ClientConfig, type ServerConfig } from './types.js';
 
 const scopeSchema = z.enum(ALL_PERMISSION_SCOPES as [string, ...string[]]);
 
@@ -63,11 +63,28 @@ const imapPasswordSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
-const accountsFileSchema = z.object({
-  accounts: z.array(
-    z.discriminatedUnion('provider', [graphAppCertSchema, graphDelegatedOAuthSchema, gmailOAuthSchema, imapPasswordSchema])
-  ),
-});
+const accountSchema = z.discriminatedUnion('provider', [
+  graphAppCertSchema,
+  graphDelegatedOAuthSchema,
+  gmailOAuthSchema,
+  imapPasswordSchema,
+]);
+
+const accountsFileSchema = z.object({ accounts: z.array(accountSchema) });
+
+/** The settings that an account of this type can have, or undefined for an unknown type. */
+export function accountFields(provider: string): string[] | undefined {
+  const schema = accountSchema.options.find((option) => option.shape.provider.value === provider);
+  return schema && Object.keys(schema.shape);
+}
+
+/** Checks an account and fills in defaults. The message names each wrong setting, for people. */
+export function parseAccount(input: unknown): AccountConfig {
+  const result = accountSchema.safeParse(input);
+  if (result.success) return result.data as AccountConfig;
+  const problems = result.error.issues.map((issue) => `${issue.path.join('.') || 'account'}: ${issue.message}`);
+  throw new AppError('INVALID_ACCOUNT', `Invalid account settings. ${problems.join('; ')}`, 400);
+}
 
 /** Unedited entries copied from config/clients.example.json. */
 function isPlaceholderClient(entry: unknown): boolean {
@@ -98,23 +115,9 @@ function loadJsonFile<T>(filePath: string, schema: z.ZodType<T>, label: string):
   return schema.parse(raw);
 }
 
-function parseIntEnv(value: string | undefined, fallback: number): number {
-  if (!value) return fallback;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-  return parsed;
-}
-
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const accountsConfigPath = env.ACCOUNTS_CONFIG_PATH?.trim() || './config/accounts.json';
-  const clientsConfigPath = env.CLIENTS_CONFIG_PATH?.trim() || './config/clients.json';
-
-  const accountsFile = loadJsonFile(accountsConfigPath, accountsFileSchema, 'accounts config');
-  const resolvedClientsPath = path.resolve(clientsConfigPath);
-  const clientsFile = fs.existsSync(resolvedClientsPath)
-    ? loadJsonFile(clientsConfigPath, clientsFileSchema, 'clients config')
-    : { clients: [] };
-
+/** Reads the accounts file of earlier versions, which is imported into the database once. */
+export function readAccountsFile(filePath: string): AccountConfig[] {
+  const accountsFile = loadJsonFile(filePath, accountsFileSchema, 'accounts config');
   const seenAliases = new Set<string>();
   const seenEmails = new Set<string>();
   for (const acc of accountsFile.accounts) {
@@ -131,6 +134,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     }
     seenEmails.add(email);
   }
+  return accountsFile.accounts as AccountConfig[];
+}
+
+function parseIntEnv(value: string | undefined, fallback: number): number {
+  if (!value) return fallback;
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return parsed;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const accountsConfigPath = env.ACCOUNTS_CONFIG_PATH?.trim() || './config/accounts.json';
+  const clientsConfigPath = env.CLIENTS_CONFIG_PATH?.trim() || './config/clients.json';
+
+  const resolvedClientsPath = path.resolve(clientsConfigPath);
+  const clientsFile = fs.existsSync(resolvedClientsPath)
+    ? loadJsonFile(clientsConfigPath, clientsFileSchema, 'clients config')
+    : { clients: [] };
 
   const seenClients = new Set<string>();
   for (const client of clientsFile.clients) {
@@ -171,7 +192,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     defaultMaxMessageChars: parseIntEnv(env.DEFAULT_MAX_MESSAGE_CHARS, 8000),
     maxAttachmentBytes: parseIntEnv(env.MAX_ATTACHMENT_BYTES, 10 * 1024 * 1024),
     defaultDailySendLimit: parseIntEnv(env.DEFAULT_DAILY_SEND_LIMIT, 20),
-    accounts: accountsFile.accounts as AccountConfig[],
     clients: clientsFile.clients.map((c) => ({
       ...c,
       tokenSha256: c.tokenSha256.toLowerCase(),

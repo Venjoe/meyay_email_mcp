@@ -52,12 +52,9 @@ npm test
 
 # 2. Prepare configuration & secrets (never committed to git)
 cp .env.example .env
-cp config/accounts.example.json config/accounts.json
-# Replace the example accounts with your own
-# (config/clients.json is optional and not needed when creating keys via Web/CLI)
 mkdir -p certs data
 chmod 700 certs data
-chmod 600 .env config/accounts.json
+chmod 600 .env
 # The container must run as the owner of these folders
 sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
 
@@ -69,14 +66,17 @@ docker run --rm node:24-bookworm-slim node -p "crypto.randomBytes(32).toString('
 docker compose up -d --build
 curl http://127.0.0.1:3840/health
 
-# 5. Create the Web Admin password, then open http://127.0.0.1:3840/admin
+# 5. Add your mailboxes, for example Hotmail. The answer says how to store the sign-in
+docker compose exec meyay-email-mcp meyay-email-mcp account add hotmail --provider graph_delegated_oauth --email you@hotmail.com --client-id "..."
+
+# 6. Create the Web Admin password, then open http://127.0.0.1:3840/admin
 docker compose exec meyay-email-mcp node dist/cli/admin.js password set
 #
 #    Or manage API keys & permissions directly via passwordless CLI:
 docker compose exec meyay-email-mcp node dist/cli/admin.js key add triage-bot --preset triage-bot --accounts work,hotmail
 docker compose exec meyay-email-mcp node dist/cli/admin.js key list
 
-# 6. Authorize Hotmail (device code flow, stores encrypted refresh token)
+# 7. Authorize Hotmail (device code flow, stores encrypted refresh token)
 docker compose exec -e HOTMAIL_CLIENT_ID="..." meyay-email-mcp node scripts/hotmail-oauth.mjs --email you@hotmail.com
 ```
 
@@ -91,7 +91,7 @@ meyay-email-mcp init
 
 These commands work in PowerShell too; if it says that running scripts is disabled, type `npm.cmd` and `meyay-email-mcp.cmd` instead.
 
-`init` creates the server's folder with a new master key in `.env` and an empty `config/accounts.json`, and prints where it is:
+`init` creates the server's folder with a new master key in `.env`, and prints where it is:
 
 | System | Folder |
 | --- | --- |
@@ -99,9 +99,12 @@ These commands work in PowerShell too; if it says that running scripts is disabl
 | macOS | `~/Library/Application Support/meyay-email-mcp` |
 | Linux | `~/.local/share/meyay-email-mcp` (or under `$XDG_DATA_HOME`) |
 
-Add your accounts to that `config/accounts.json`, using [`config/accounts.example.json`](config/accounts.example.json) as a guide. Then:
+Then add a mailbox and start the server. The answer to `account add` says how to store the sign-in; `meyay-email-mcp help` lists the settings of each type:
 
 ```bash
+meyay-email-mcp account add yahoo --provider imap_password --email you@yahoo.com --imap-host imap.mail.yahoo.com --smtp-host smtp.mail.yahoo.com
+meyay-email-mcp imap-password --account yahoo
+meyay-email-mcp account test yahoo
 meyay-email-mcp password set
 meyay-email-mcp start
 ```
@@ -121,9 +124,11 @@ Add the printed `email` entry under `mcpServers` in the client's configuration, 
 
 To run from the source folder instead, use `npm ci` and `npm run build` once, then `npm run admin -- <command>` for the CLI, `npm start` for the server, and `node scripts/<name>.mjs` for the sign-in scripts.
 
-The server, the CLI and the scripts find this folder from anywhere. If the current folder already holds a deployment (`config/accounts.json`, `data/email-mcp.db`, or a `.env` of this server), they use that one instead. To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
+The server, the CLI and the scripts find this folder from anywhere. If the current folder already holds a deployment (`data/email-mcp.db`, `config/accounts.json` of an earlier version, or a `.env` of this server), they use that one instead. To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
 
 The folder holds the keys to your mailboxes. The server warns at startup (`files_readable_by_others`) if other users of the computer can read it, which on Windows is common outside your user folder, for example on a second drive. Rights given to single accounts through access lists are not detected.
+
+Mailboxes are added, changed and removed with the `account` commands while the server runs. A `config/accounts.json` of an earlier version is imported at the first start and not read again.
 
 For full step-by-step instructions (including Entra ID app certificates, Exchange Application Access Policy, Tailscale networking, backups, and troubleshooting), see **[`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)**. For the Web UI & CLI API Key Manager, see **[`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)**.
 

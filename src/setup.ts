@@ -1,13 +1,8 @@
 import { EncryptedCredentialStore } from './auth/crypto-store.js';
-import {
-  GraphAppCertTokenProvider,
-  GraphDelegatedOAuthTokenProvider,
-  type AccessTokenProvider,
-} from './auth/graph-auth.js';
-import { GoogleOAuthTokenProvider } from './auth/google-auth.js';
 import { RateLimiter } from './auth/rate-limiter.js';
 import { RbacAuthenticator } from './auth/rbac.js';
 import { loadConfig } from './config.js';
+import { AccountStore } from './db/account-store.js';
 import { AdminStore } from './db/admin-store.js';
 import { AuditStore } from './db/audit-store.js';
 import { openDatabase } from './db/database.js';
@@ -15,11 +10,9 @@ import { DraftStore } from './db/draft-store.js';
 import { PolicyStore } from './db/policy-store.js';
 import { loadEnvFile } from './env.js';
 import { findExposedFiles } from './home.js';
-import { GmailProvider } from './providers/gmail-provider.js';
-import { GraphMailProvider } from './providers/graph-provider.js';
-import { ImapSession, checkImapReadiness } from './providers/imap-session.js';
-import { ImapProvider } from './providers/imap-provider.js';
-import type { MailProvider } from './providers/mail-provider.js';
+import { createConnection } from './providers/create.js';
+import { importAccounts } from './services/account-admin.js';
+import { AccountRegistry } from './services/account-registry.js';
 import { MailService } from './services/mail-service.js';
 
 /** Reads the settings and prepares everything that does not depend on how clients connect. */
@@ -27,11 +20,16 @@ export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
   loadEnvFile();
   const config = loadConfig();
   const db = openDatabase(config.sqliteDbPath);
+  const accountStore = new AccountStore(db);
+  importAccounts(accountStore, config.accountsConfigPath);
+  if (accountStore.list().length === 0) {
+    console.error(JSON.stringify({ event: 'no_accounts', detail: 'Add one with the CLI command `account add`.' }));
+  }
   const secretFiles = [
     config.envFilePath,
     config.credentialsFilePath,
     config.sqliteDbPath,
-    ...config.accounts.map((account) => ('privateKeyPath' in account ? account.privateKeyPath : undefined)),
+    ...accountStore.list().map((account) => ('privateKeyPath' in account ? account.privateKeyPath : undefined)),
   ].filter((file) => file !== undefined);
   // In the container only the server's own user exists
   const exposed = process.env.DOCKER_CONTAINER === 'true' ? [] : findExposedFiles(process.cwd(), secretFiles);
@@ -59,53 +57,10 @@ export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
   const credentialStore = config.credentialsMasterKey
     ? new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey)
     : null;
-
-  const providers = new Map<string, MailProvider>();
-  const tokenProviders = new Map<string, Pick<AccessTokenProvider, 'checkReadiness'>>();
-
-  for (const account of config.accounts) {
-    if (!account.enabled) continue;
-    const key = account.alias.toLowerCase();
-    if (account.provider === 'gmail_oauth') {
-      const tokenProvider = new GoogleOAuthTokenProvider(account, credentialStore);
-      tokenProviders.set(key, tokenProvider);
-      providers.set(
-        key,
-        new GmailProvider(account, tokenProvider, {
-          gmailBaseUrl: config.gmailBaseUrl,
-          defaultMaxChars: config.defaultMaxMessageChars,
-        })
-      );
-      continue;
-    }
-    if (account.provider === 'imap_password') {
-      tokenProviders.set(key, { checkReadiness: () => checkImapReadiness(account, credentialStore) });
-      providers.set(
-        key,
-        new ImapProvider(account, new ImapSession(account, credentialStore), {
-          defaultMaxChars: config.defaultMaxMessageChars,
-        })
-      );
-      continue;
-    }
-    const tokenProvider: AccessTokenProvider =
-      account.provider === 'graph_app_cert'
-        ? new GraphAppCertTokenProvider(account)
-        : new GraphDelegatedOAuthTokenProvider(account, credentialStore);
-
-    tokenProviders.set(key, tokenProvider);
-    providers.set(
-      key,
-      new GraphMailProvider(account, tokenProvider, {
-        graphBaseUrl: config.graphBaseUrl,
-        defaultMaxChars: config.defaultMaxMessageChars,
-      })
-    );
-  }
+  const accounts = new AccountRegistry(accountStore, (account) => createConnection(account, credentialStore, config));
 
   const mailService = new MailService({
-    accounts: config.accounts,
-    providers,
+    accounts,
     policyStore,
     auditStore,
     draftStore,
@@ -127,5 +82,5 @@ export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
     rateLimiter,
   });
 
-  return { config, db, adminStore, auditStore, tokenProviders, mailService, authenticator, cleanupTimer };
+  return { config, db, adminStore, auditStore, accounts, mailService, authenticator, cleanupTimer };
 }

@@ -124,6 +124,19 @@ export class EncryptedCredentialStore {
     });
   }
 
+  /** Returns whether there was an entry. */
+  async delete(key: string): Promise<boolean> {
+    return this.withLock(() =>
+      withFileLock(this.filePath, async () => {
+        const map = this.readMapSync();
+        if (!(key in map)) return false;
+        delete map[key];
+        this.writeMapAtomicSync(map);
+        return true;
+      })
+    );
+  }
+
   /**
    * Serializes read -> refresh -> persist so concurrent bot requests never race on rotating refresh tokens.
    */

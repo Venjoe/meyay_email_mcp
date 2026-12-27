@@ -34,6 +34,8 @@ export interface MailSession {
   run<T>(operation: string, task: (client: ImapClient) => Promise<T>, options?: { retry?: boolean }): Promise<T>;
   /** Throws SEND_RESULT_UNKNOWN when the message may or may not have been accepted. */
   send(envelope: SmtpEnvelope, message: string): Promise<{ rejectedRecipients: string[] }>;
+  /** Closes the connection once all operations are done. */
+  close?(): Promise<void>;
 }
 
 const setupHint = (alias: string) => `Run scripts/imap-password.mjs --account ${alias} (npm package: meyay-email-mcp imap-password --account ${alias}) to store an app password.`;
@@ -236,6 +238,17 @@ export class ImapSession implements MailSession {
         502
       );
     }
+  }
+
+  async close(): Promise<void> {
+    const done = this.queue.then(async () => {
+      clearTimeout(this.idleTimer);
+      const client = this.client;
+      this.client = null;
+      await client?.logout().catch(() => client.close());
+    });
+    this.queue = done;
+    await done;
   }
 
   /** Signs in to both servers once, to check a password before it is stored. */

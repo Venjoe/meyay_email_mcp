@@ -23,11 +23,11 @@ import {
   type SecurityAnalysisResult,
   type UpdateMessagePatch,
 } from '../types.js';
+import type { AccountSource } from './account-registry.js';
 import { KeyedLock } from './keyed-lock.js';
 
 export interface MailServiceOptions {
-  accounts: AccountConfig[];
-  providers: Map<string, MailProvider>;
+  accounts: AccountSource;
   policyStore: PolicyStore;
   auditStore: AuditStore;
   draftStore: DraftStore;
@@ -54,8 +54,7 @@ function authservIdOf(config: AccountConfig): string | null | undefined {
 }
 
 export class MailService {
-  private readonly accountsByAlias = new Map<string, AccountConfig>();
-  private readonly providers: Map<string, MailProvider>;
+  private readonly accounts: AccountSource;
   private readonly policyStore: PolicyStore;
   private readonly auditStore: AuditStore;
   private readonly draftStore: DraftStore;
@@ -66,10 +65,7 @@ export class MailService {
   private readonly lockPath?: string;
 
   constructor(options: MailServiceOptions) {
-    for (const acc of options.accounts) {
-      this.accountsByAlias.set(acc.alias.toLowerCase(), acc);
-    }
-    this.providers = options.providers;
+    this.accounts = options.accounts;
     this.policyStore = options.policyStore;
     this.auditStore = options.auditStore;
     this.draftStore = options.draftStore;
@@ -80,14 +76,22 @@ export class MailService {
   }
 
   /** Serializes draft edits, deletes, and sends per account (see sendDraft), also with other servers. */
-  private lockDrafts<T>(account: string, task: () => Promise<T>): Promise<T> {
+  private lockDrafts<T>(account: string, provider: MailProvider, task: () => Promise<T>): Promise<T> {
+    const run = async () => {
+      // While this waited, the account may have been removed, disabled or connected to another mailbox
+      this.accounts.list();
+      if (this.accounts.provider(account) !== provider) {
+        throw new AppError('ACCOUNT_CHANGED', `The account '${account}' was changed or removed. Nothing was done.`, 409);
+      }
+      return task();
+    };
     return this.draftLock.run(account, () =>
       this.lockPath
-        ? withFileLock(`${this.lockPath}.${account.toLowerCase()}`, task, {
+        ? withFileLock(`${this.lockPath}.${account.toLowerCase()}`, run, {
             code: 'DRAFTS_BUSY',
             message: `Another server is changing or sending a draft of '${account}'. Nothing was done. Try again.`,
           })
-        : task()
+        : run()
     );
   }
 
@@ -96,7 +100,7 @@ export class MailService {
     provider: MailProvider;
   } {
     const key = accountAlias.trim().toLowerCase();
-    const config = this.accountsByAlias.get(key);
+    const config = this.accounts.list().find((account) => account.alias.toLowerCase() === key);
     if (!config) {
       throw new AppError('ACCOUNT_NOT_FOUND', `Unknown account alias '${accountAlias}'.`, 404);
     }
@@ -104,18 +108,22 @@ export class MailService {
       throw new AppError('ACCOUNT_DISABLED', `Account '${config.alias}' is disabled.`, 403);
     }
     assertAccountAccess(principal, config.alias);
-    const provider = this.providers.get(config.alias.toLowerCase());
+    const provider = this.accounts.provider(config.alias);
     if (!provider) {
       throw new AppError('PROVIDER_UNAVAILABLE', `Mail provider for '${config.alias}' is not initialized.`, 503);
     }
     return { config, provider };
   }
 
+  visibleAccounts(principal: ClientPrincipal): AccountConfig[] {
+    return this.accounts.list().filter((account) => canAccessAccount(principal, account.alias));
+  }
+
   async listAccounts(principal: ClientPrincipal) {
-    const visible = [...this.accountsByAlias.values()].filter((a) => canAccessAccount(principal, a.alias));
+    const visible = this.visibleAccounts(principal);
     return Promise.all(
       visible.map(async (acc) => {
-        const provider = this.providers.get(acc.alias.toLowerCase());
+        const provider = this.accounts.provider(acc.alias);
         const health = acc.enabled && provider ? await provider.healthCheck() : { ok: false, detail: 'Disabled' };
         return {
           alias: acc.alias,
@@ -506,7 +514,7 @@ export class MailService {
   ): Promise<DraftSnapshot> {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    const draft = await this.lockDrafts(config.alias, async () => {
+    const draft = await this.lockDrafts(config.alias, provider, async () => {
       const updated = await provider.updateDraft(draftId, input, config.autoCcSelf);
       if (updated.draftId !== draftId) this.draftStore.markReplaced(config.alias, draftId);
       return updated;
@@ -533,7 +541,7 @@ export class MailService {
   async deleteDraft(principal: ClientPrincipal, accountAlias: string, draftId: string): Promise<{ ok: true }> {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    await this.lockDrafts(config.alias, () => provider.deleteDraft(draftId));
+    await this.lockDrafts(config.alias, provider, () => provider.deleteDraft(draftId));
     this.draftStore.remove(config.alias, draftId);
     this.auditStore.record({
       clientId: principal.clientId,
@@ -562,7 +570,7 @@ export class MailService {
   ): Promise<SendResult> {
     assertScope(principal, 'draft:send');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    return this.lockDrafts(config.alias, () =>
+    return this.lockDrafts(config.alias, provider, () =>
       this.verifyAndSendDraft(principal, config, provider, draftId, expectedSha256)
     );
   }

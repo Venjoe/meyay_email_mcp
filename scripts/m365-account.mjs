@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 /**
- * Run on the computer that runs the server, in the directory that holds config/ and .env
- * or, without Docker, anywhere.
- *
  *   node scripts/m365-account.mjs cert   <alias>
  *       Create certs/<alias>.key.pem and certs/<alias>.crt.pem if missing (needs openssl), then
- *       print the PUBLIC certificate. The private key never leaves this computer.
+ *       print the PUBLIC certificate. The private key never leaves this computer. With Docker, run
+ *       this on the host, in the directory that holds .env: the container cannot write to certs/.
  *   node scripts/m365-account.mjs enable <alias> <tenantId> <clientId>
- *       Back up the accounts file, fill in the IDs and thumbprint, enable the account.
+ *       Save the IDs and thumbprint in the account and enable it. With Docker, run this in the
+ *       container: docker compose exec meyay-email-mcp node scripts/m365-account.mjs enable ...
  */
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -16,7 +15,6 @@ import os from 'node:os';
 import path from 'node:path';
 import './load-env.mjs';
 
-const ACCOUNTS = process.env.ACCOUNTS_CONFIG_PATH?.trim() || './config/accounts.json';
 const USAGE = 'Usage: m365-account.mjs cert <alias> | enable <alias> <tenantId> <clientId>';
 
 /** Accepts an ID with or without dashes or braces and returns it in the usual form. */
@@ -51,27 +49,26 @@ function readCertificate(keyPath, crtPath) {
   return certificate;
 }
 
-function enable(alias, tenantId, clientId, thumbprint) {
-  const original = fs.readFileSync(ACCOUNTS, 'utf8');
-  const data = JSON.parse(original);
-  const account = data.accounts.find((a) => a.alias === alias);
-  if (account?.provider !== 'graph_app_cert') {
-    throw new Error(`No graph_app_cert account named ${alias} in ${ACCOUNTS}.`);
+async function enable(alias, tenantId, clientId, certThumbprint) {
+  // Only this command needs the build
+  const [{ loadConfig }, { AccountStore }, { AuditStore }, { openDatabase }, { AccountAdmin, importAccounts }] = await Promise.all(
+    ['config', 'db/account-store', 'db/audit-store', 'db/database', 'services/account-admin'].map((name) => import(`../dist/${name}.js`))
+  );
+  const config = loadConfig();
+  const db = openDatabase(config.sqliteDbPath);
+  try {
+    const accounts = new AccountStore(db);
+    importAccounts(accounts, config.accountsConfigPath);
+    if (accounts.get(alias).provider !== 'graph_app_cert') throw new Error(`${alias} is not a graph_app_cert account.`);
+    const admin = new AccountAdmin({
+      accounts, audit: new AuditStore(db), credentials: null, actor: 'cli:local', lockPath: config.sqliteDbPath,
+    });
+    // The path is also right in the container, which runs in /app
+    const privateKeyPath = `./certs/${alias}.key.pem`;
+    await admin.update(alias, { tenantId, clientId, certThumbprint, privateKeyPath, enabled: true });
+  } finally {
+    db.close();
   }
-  Object.assign(account, {
-    tenantId,
-    clientId,
-    certThumbprint: thumbprint,
-    // Also right in the container, which runs in /app
-    privateKeyPath: `./certs/${alias}.key.pem`,
-    enabled: true,
-  });
-  // The random part keeps two runs within a second from sharing a backup
-  const suffix = `${new Date().toISOString().replace(/[-:]|\..*/g, '')}-${crypto.randomBytes(3).toString('hex')}`;
-  fs.writeFileSync(`${ACCOUNTS}.bak-${suffix}`, original, { flag: 'wx' });
-  const tmp = `${ACCOUNTS}.tmp-${suffix}`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { flag: 'wx' });
-  fs.renameSync(tmp, ACCOUNTS);
 }
 
 try {
@@ -80,8 +77,12 @@ try {
   if (rawIds.length !== { cert: 0, enable: 2 }[command]) throw new Error(USAGE);
   if (!/^[a-z0-9_-]+$/.test(alias ?? '')) throw new Error(`Invalid alias: ${alias}`);
   const ids = rawIds.map(parseId);
-  if (!fs.existsSync(ACCOUNTS)) throw new Error(`${ACCOUNTS} not found. Run this from the deployment directory.`);
-  if (command === 'cert') fs.mkdirSync('certs', { recursive: true });
+  if (command === 'cert') {
+    if (!['.env', 'data', 'config'].some((name) => fs.existsSync(name))) {
+      throw new Error(`${process.cwd()} holds no deployment. Run this from the deployment directory.`);
+    }
+    fs.mkdirSync('certs', { recursive: true });
+  }
   // Files created by another user (for example through sudo) are unreadable in the container
   if (process.getuid && fs.existsSync('certs') && fs.statSync('certs').uid !== process.getuid()) {
     throw new Error('Run this as the owner of certs/, without sudo.');
@@ -95,8 +96,8 @@ try {
   } else {
     if (!fs.existsSync(keyPath)) throw new Error(`Missing ${keyPath}; run 'cert ${alias}' first.`);
     const thumbprint = readCertificate(keyPath, crtPath).fingerprint.replaceAll(':', '');
-    enable(alias, ...ids, thumbprint);
-    console.log(`${alias} enabled in ${ACCOUNTS}, certificate ${thumbprint}`);
+    await enable(alias, ...ids, thumbprint);
+    console.log(`${alias} enabled, certificate ${thumbprint}`);
   }
 } catch (err) {
   console.error(`Error: ${err.message}`);

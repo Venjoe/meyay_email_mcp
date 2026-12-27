@@ -114,6 +114,32 @@ npm run admin -- help
 
 *(以下示例均使用 `npm run admin --` 写法；用 npm 安装时替换为 `meyay-email-mcp`，Docker 内替换为 `docker compose exec meyay-email-mcp node dist/cli/admin.js`)*
 
+### 0. 邮箱账户管理命令
+
+增删改立即生效，不用重启服务。
+
+```bash
+# 查看账户
+npm run admin -- account list
+
+# 添加账户；输出里的 nextStep 说明怎样保存登录凭据。各类型的设置见 help
+npm run admin -- account add yahoo --provider imap_password --email you@yahoo.com \
+  --imap-host imap.mail.yahoo.com --smtp-host smtp.mail.yahoo.com
+
+# 用已保存的凭据打开邮箱，检查能否连接
+npm run admin -- account test yahoo
+
+# 修改 / 停用 / 启用
+npm run admin -- account update yahoo --daily-send-limit 10
+npm run admin -- account disable yahoo
+npm run admin -- account enable yahoo
+
+# 删除账户
+npm run admin -- account remove yahoo --yes
+```
+
+删除账户时，会一并删除它保存的登录凭据、黑白名单规则和草稿记录，并从 API Key 的授权列表里移除；审计日志和邮箱里的邮件不受影响。授权为 `*` 的 Key 不变。
+
 ### 1. API Key 管理命令
 
 ```bash
@@ -248,3 +274,7 @@ npm run admin -- audit list --account admin --limit 30
 - **日志出现 `files_readable_by_others`**：同一台电脑的其他用户可以读取列出的文件，其中有邮箱凭据的密钥。Linux/macOS 执行 `chmod 600 .env`、`chmod 700 data certs`；Windows 建议把文件夹移到自己的用户目录下。
 - **邮件工具返回 `MESSAGE_NOT_FOUND`**：邮件已不存在，或在移动、编辑后换了 ID。重新列出邮件，使用新的 ID。
 - **邮件工具返回 `GRAPH_API_ERROR`**：用 `docker compose logs meyay-email-mcp | grep graph_request_failed` 查看状态码、Graph 错误码和 `requestId`（日志不含邮箱地址、邮件 ID、搜索词或正文）。读取请求遇到网络错误或 `429/500/502/503/504` 时最多尝试 3 次；`Retry-After` 超过 5 秒则直接返回错误。写操作和发送从不自动重试，以免重复执行。每个邮箱最多同时发出 4 个请求（微软的上限），其余排队；若仍见 `ApplicationThrottled`，检查是否有其他程序共用同一个应用。
+
+## 六、兼容说明：从 `config/accounts.json` 迁移
+
+更新前请先备份 `data/` 和 `config/`。首次启动新版本时，服务端会把 `config/accounts.json` 里的账户导入 SQLite，只导入一次。此后再修改这个文件不会生效（日志里会出现 `accounts_file_ignored`），请改用 `account` 命令；确认账户都正常后可以删除该文件。

@@ -62,6 +62,9 @@ Personal Microsoft accounts do not support App-Only auth. On a headless server w
 - Writes are **atomic** (write temp file → `rename` → `chmod 0600`).
 - Every refresh executes inside an in-process **mutex**, preventing concurrent bot requests from racing and invalidating a rotating refresh token.
 
+### Accounts
+Accounts are in SQLite, without any secret. Every request reads them again, so changes by the CLI count at once in all servers that share the database; a connection is replaced when its account's revision changes. Operations that already run finish on the old connection. Drafts are stricter: changing or removing an account takes the account's draft lock, so it waits for a draft that is being saved or sent, and whatever waited behind it is refused (`ACCOUNT_CHANGED`).
+
 ### Defense-in-Depth Against Prompt Injection & Misuse
 1. **No `send_message` tool**: Direct sending is impossible at the API surface.
 2. **Draft-then-send separation**: `draft:write` and `draft:send` are distinct scopes.
@@ -82,15 +85,17 @@ Personal Microsoft accounts do not support App-Only auth. On a headless server w
 
 ## 3. Code Layout
 
-- `src/config.ts` — Zod validation for env, `accounts.json`, and `clients.json`.
+- `src/config.ts` — Zod validation for env, account settings, and `clients.json`.
 - `src/auth/rbac.ts` — Timing-safe SHA-256 Bearer auth and scope/account assertions.
 - `src/auth/crypto-store.ts` — AES-256-GCM encrypted store with atomic writes and mutex.
 - `src/auth/file-lock.ts` — lock (`credentials.enc.lock`) that keeps the server and the sign-in scripts from overwriting each other's changes.
 - `src/auth/google-auth.ts` — Gmail OAuth2 token refresh, bound to the configured mailbox.
 - `src/auth/graph-auth.ts` — MSAL App-Only certificate provider + MSA delegated OAuth2 provider.
-- `src/db/` — `node:sqlite` schema initialization, `PolicyStore`, `AuditStore`, `DraftStore`.
+- `src/db/` — `node:sqlite` schema initialization, `AccountStore`, `PolicyStore`, `AuditStore`, `DraftStore`.
 - `src/providers/` — `MailProvider` interface, `GraphMailProvider`, `GmailProvider`, `ImapProvider` with `ImapSession`, and the shared `MailApiClient`, `compose.ts` and `mime.ts`.
 - `src/security/` — `analyzer.ts` (spam/phishing/spoofing engine) and `draft-hash.ts`.
+- `src/services/account-registry.ts` — The accounts in the database with their open connections, compared at every use.
+- `src/services/account-admin.ts` — Adding, changing and removing accounts.
 - `src/services/mail-service.ts` — Business rules, policy enforcement, audit logging, undo, daily send caps.
 - `src/mcp/server.ts` — Per-principal MCP tool registration.
 - `src/setup.ts` — What both ways to connect share: settings, database, providers, `MailService`.

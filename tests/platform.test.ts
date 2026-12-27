@@ -138,7 +138,7 @@ test('without a deployment in the working directory, everything uses the folder 
   assert.equal(Buffer.from(key, 'base64').length, 32);
   assert.ok(!created.output.includes(key));
   if (process.platform !== 'win32') {
-    for (const name of ['', '.env', 'config/accounts.json']) assert.equal(fs.statSync(path.join(home, name)).mode & 0o077, 0, name);
+    for (const name of ['', '.env', 'data']) assert.equal(fs.statSync(path.join(home, name)).mode & 0o077, 0, name);
   }
   // A second run changes nothing
   assert.equal(run(cli, ['init']).status, 0);
@@ -161,12 +161,6 @@ test('without a deployment in the working directory, everything uses the folder 
   const named = spawnSync(process.execPath, [cli, 'key', 'list'], { cwd: launch, env: { ...env, ENV_FILE_PATH: path.join(user, 'named.env') }, encoding: 'utf8' });
   assert.equal(named.status, 0, named.stderr);
   assert.equal(fs.existsSync(path.join(launch, 'state.db')), true);
-  for (const [setting, expected] of [['', true], ['./config/accounts.json', true], ['./mine.json', false]] as const) {
-    const existing = tempDir(t);
-    fs.writeFileSync(path.join(existing, '.env'), `ACCOUNTS_CONFIG_PATH=${setting}\n`);
-    assert.equal(run(cli, ['init'], { EMAIL_MCP_HOME: existing }).status, 0);
-    assert.equal(fs.existsSync(path.join(existing, 'config/accounts.json')), expected, setting);
-  }
   if (process.platform !== 'win32') {
     const unread = tempDir(t);
     execFileSync('mkfifo', [path.join(unread, '.env')]);
@@ -329,14 +323,23 @@ const noOpenssl = spawnSync('openssl', ['version']).status !== 0;
 
 test('m365-account.mjs creates a certificate and enables the account', { skip: noOpenssl }, (t) => {
   const dir = tempDir(t);
-  const accountsPath = path.join(dir, 'config/accounts.json');
-  fs.mkdirSync(path.join(dir, 'config'));
-  const other = { alias: 'gmail', provider: 'gmail_oauth', displayName: 'Größe' };
-  const original = JSON.stringify({ accounts: [{ alias: 'work', provider: 'graph_app_cert', enabled: false }, other] });
-  fs.writeFileSync(accountsPath, original);
-  const run = (...args: string[]) =>
-    spawnSync(process.execPath, [script('m365-account.mjs'), ...args], { cwd: dir, env: cleanEnv(), encoding: 'utf8' });
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(path.join(home, 'data'), { recursive: true });
+  // The scripts use the build next to them
+  fs.cpSync('scripts', path.join(dir, 'scripts'), { recursive: true });
+  fs.cpSync('dist-test/src', path.join(dir, 'dist'), { recursive: true });
+  fs.copyFileSync('package.json', path.join(dir, 'package.json'));
+  fs.symlinkSync(path.resolve('node_modules'), path.join(dir, 'node_modules'), 'junction');
+  const start = (file: string, args: string[]) =>
+    spawnSync(process.execPath, [path.join(dir, file), ...args], { cwd: home, env: cleanEnv({ EMAIL_MCP_HOME: home }), encoding: 'utf8' });
+  const run = (...args: string[]) => start('scripts/m365-account.mjs', args);
+  const cli = (...args: string[]) => start('dist/cli/admin.js', ['account', ...args]);
+  const account = () => JSON.parse(cli('list', '--json').stdout).find((a: { alias: string }) => a.alias === 'work');
   const [tenant, client] = ['11111111-2222-3333-4444-555555555555', 'AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee'];
+  const added = cli('add', 'work', '--provider', 'graph_app_cert', '--email', 'me@work.test');
+  assert.equal(added.status, 0, added.stderr);
+  assert.equal(account().enabled, false);
+  assert.equal(cli('add', 'gmail', '--provider', 'gmail_oauth', '--email', 'me@gmail.test').status, 0);
 
   assert.match(run('enable', 'work', tenant, client).stderr, /run 'cert work' first/);
   const created = run('cert', 'work');
@@ -346,38 +349,27 @@ test('m365-account.mjs creates a certificate and enables the account', { skip: n
   assert.doesNotMatch(created.stdout, /PRIVATE/);
   assert.equal(run('cert', 'work').stdout, created.stdout);
   if (process.platform !== 'win32') {
-    assert.equal(fs.statSync(path.join(dir, 'certs/work.key.pem')).mode & 0o077, 0);
+    assert.equal(fs.statSync(path.join(home, 'certs/work.key.pem')).mode & 0o077, 0);
   }
 
+  assert.equal(run('cert', 'gmail').status, 0);
   for (const args of [['work', 'x', client], ['gmail', tenant, client], ['../work', tenant, client], ['work', tenant]]) {
     assert.notEqual(run('enable', ...args).status, 0, args.join(' '));
   }
-  assert.equal(fs.readFileSync(accountsPath, 'utf8'), original);
-  assert.equal(fs.readdirSync(path.join(dir, 'config')).length, 1);
+  assert.equal(account().enabled, false);
 
   const enabled = run('enable', 'work', tenant.replaceAll('-', ''), `{${client}}`);
   assert.equal(enabled.status, 0, enabled.stderr);
-  assert.match(enabled.stdout, /config\/accounts\.json/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(accountsPath, 'utf8')).accounts, [
+  const { tenantId, clientId, certThumbprint, privateKeyPath, enabled: isEnabled } = account();
+  assert.deepEqual(
+    { tenantId, clientId, certThumbprint, privateKeyPath, isEnabled },
     {
-      alias: 'work', provider: 'graph_app_cert', enabled: true, tenantId: tenant, clientId: client.toLowerCase(),
-      certThumbprint: certificate.fingerprint.replaceAll(':', ''), privateKeyPath: './certs/work.key.pem',
-    },
-    other,
-  ]);
-  const backup = fs.readdirSync(path.join(dir, 'config')).find((name) => name.startsWith('accounts.json.bak-'));
-  assert.equal(fs.readFileSync(path.join(dir, 'config', backup!), 'utf8'), original);
+      tenantId: tenant, clientId: client.toLowerCase(), certThumbprint: certificate.fingerprint.replaceAll(':', ''),
+      privateKeyPath: './certs/work.key.pem', isEnabled: true,
+    }
+  );
 
   // A certificate that does not belong to the key could never sign in
-  assert.equal(run('cert', 'other').status, 0);
-  fs.copyFileSync(path.join(dir, 'certs/other.crt.pem'), path.join(dir, 'certs/work.crt.pem'));
+  fs.copyFileSync(path.join(home, 'certs/gmail.crt.pem'), path.join(home, 'certs/work.crt.pem'));
   for (const args of [['cert', 'work'], ['enable', 'work', tenant, client]]) assert.match(run(...args).stderr, /do not match/);
-
-  // The file that the server reads
-  fs.writeFileSync(path.join(dir, 'custom.json'), original);
-  fs.writeFileSync(path.join(dir, '.env'), 'ACCOUNTS_CONFIG_PATH=./custom.json\n');
-  assert.equal(run('enable', 'other', tenant, client).status, 1);
-  fs.copyFileSync(path.join(dir, 'certs/other.key.pem'), path.join(dir, 'certs/work.key.pem'));
-  assert.equal(run('enable', 'work', tenant, client).status, 0);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'custom.json'), 'utf8')).accounts[0].enabled, true);
 });

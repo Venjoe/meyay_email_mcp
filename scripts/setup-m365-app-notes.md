@@ -4,7 +4,11 @@
 
 Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.Send` are assigned in Exchange Online, scoped to the one mailbox, so the app cannot reach any other mailbox in the tenant.
 
-1. On the computer that runs the server, in the deployment directory (without Docker, the script finds the server's folder itself), as the owner of `certs/` (no `sudo`). This needs Node.js and OpenSSL:
+1. On the computer that runs the server, add the account. It stays disabled until step 3:
+   ```bash
+   docker compose exec meyay-email-mcp meyay-email-mcp account add work --provider graph_app_cert --email you@example.com
+   ```
+   Then create the certificate, on the host and not in the container, in the deployment directory (without Docker, the script finds the server's folder itself), as the owner of `certs/` (no `sudo`). This needs Node.js and OpenSSL:
    ```bash
    node scripts/m365-account.mjs cert work > work.crt.pem
    ```
@@ -17,9 +21,10 @@ Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.
    With the npm package, the script is in the folder that `npm root -g` prints, under `meyay-email-mcp/scripts/`.
 3. Back on that computer, with the `clientId` printed by step 2:
    ```bash
-   node scripts/m365-account.mjs enable work <tenantId> <clientId>
-   docker compose restart   # or restart `npm start`
+   docker compose exec meyay-email-mcp meyay-email-mcp m365-account enable work <tenantId> <clientId>
+   docker compose exec meyay-email-mcp meyay-email-mcp account test work
    ```
+   Without Docker: `meyay-email-mcp m365-account enable …`. A running server uses the account at once.
 
 Notes:
 
@@ -43,7 +48,7 @@ Use this checklist for each Office 365 mailbox tenant (the examples use the alia
    chmod 600 certs/work.key.pem
    openssl x509 -in certs/work.crt.pem -noout -fingerprint -sha1
    ```
-   Strip colons from the SHA-1 fingerprint to get `certThumbprint` for `config/accounts.json`.
+   Strip colons from the SHA-1 fingerprint to get the `--cert-thumbprint` for `account update` (see `docs/SETUP_GUIDE.md`, section 4).
 
 2. **Upload `*.crt.pem` to the Entra ID App Registration** (`Certificates & secrets` → `Certificates`).
    - Do **not** upload or commit `*.key.pem`.

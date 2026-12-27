@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseEnv } from 'node:util';
 import { readEnvText } from './env.js';
 
 const FOLDER = 'meyay-email-mcp';
@@ -86,26 +85,17 @@ export function initHome(): { home: string; created: string[] } {
   if (!hasEnv && process.env.CREDENTIALS_MASTER_KEY !== undefined) {
     throw new Error('CREDENTIALS_MASTER_KEY is set in the environment and would win over the new key in .env. Unset it first.');
   }
-  for (const dir of ['config', 'data', 'certs']) fs.mkdirSync(path.join(home, dir), { recursive: true, mode: 0o700 });
-  // A pipe gives its content only once, to the server
-  const readable = hasEnv && fs.statSync(envFile).isFile();
-  const accounts = readable ? parseEnv(readEnvText(envFile)).ACCOUNTS_CONFIG_PATH?.trim() : undefined;
-  const files = {
-    '.env':
-      '# See .env.example for all settings. Relative paths start at this folder.\n' +
+  for (const dir of ['data', 'certs']) fs.mkdirSync(path.join(home, dir), { recursive: true, mode: 0o700 });
+  if (hasEnv) return { home, created: [] };
+  fs.writeFileSync(
+    envFile,
+    '# See .env.example for all settings. Relative paths start at this folder.\n' +
       'BIND_IP=127.0.0.1\nPORT=3840\n' +
       '# Encrypts the stored mail credentials. Keep a copy in a password manager.\n' +
       `CREDENTIALS_MASTER_KEY=${crypto.randomBytes(32).toString('base64')}\n`,
-    'config/accounts.json': '{\n  "accounts": []\n}\n',
-  };
-  const created = Object.entries(files).filter(([name, content]) => {
-    if (fs.existsSync(path.join(home, name))) return false;
-    // An existing .env can name another accounts file
-    if (name === 'config/accounts.json' && accounts && path.resolve(home, accounts) !== path.join(home, name)) return false;
-    fs.writeFileSync(path.join(home, name), content, { mode: 0o600, flag: 'wx' });
-    return true;
-  });
-  return { home, created: created.map(([name]) => name) };
+    { mode: 0o600, flag: 'wx' }
+  );
+  return { home, created: ['.env'] };
 }
 
 /** Everyone, all users of the computer or domain, everybody who signed in, and guests, as Windows abbreviates them. */

@@ -370,7 +370,11 @@ systemctl restart meyay-email-mcp</pre>
       </ul>
       <h3>2. CLI 管理命令（无需密码）</h3>
       <p>用 npm 安装时，把 <code>npm run admin --</code> 换成 <code>meyay-email-mcp</code>。</p>
-      <pre>npm run admin -- key list
+      <pre>npm run admin -- account list
+npm run admin -- account add yahoo --provider imap_password --email you@yahoo.com --imap-host imap.mail.yahoo.com --smtp-host smtp.mail.yahoo.com
+npm run admin -- account test yahoo
+npm run admin -- account remove yahoo --yes
+npm run admin -- key list
 npm run admin -- key add my-bot --preset triage-bot --accounts work,hotmail --rate-limit 60
 npm run admin -- key update my-bot --add-scope mail:trash --expires-at 2027-12-31T00:00:00Z
 npm run admin -- key rotate my-bot

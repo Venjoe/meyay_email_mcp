@@ -202,6 +202,10 @@ export class ImapProvider implements MailProvider {
     return this.session.run(operation, task, { retry: true });
   }
 
+  async close(): Promise<void> {
+    await this.session.close?.();
+  }
+
   async healthCheck(): Promise<{ ok: boolean; detail: string }> {
     try {
       await this.read('health check', (client) => client.noop());

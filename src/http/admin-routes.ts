@@ -16,7 +16,7 @@ interface LoginLockout {
 export interface AdminRouterOptions {
   adminStore: AdminStore;
   auditStore: AuditStore;
-  accounts: AccountConfig[];
+  listAccounts: () => AccountConfig[];
   defaultBindIp: string;
   defaultPort: number;
   defaultListenHost?: string;
@@ -296,7 +296,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.get('/api/meta', requireSession(false), (_req: AuthedRequest, res: Response) => {
     res.json({
       scopes: ALL_PERMISSION_SCOPES,
-      accounts: options.accounts.map((a) => ({
+      accounts: options.listAccounts().map((a) => ({
         alias: a.alias,
         email: a.email,
         displayName: a.displayName,

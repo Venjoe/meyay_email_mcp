@@ -1,19 +1,25 @@
 #!/usr/bin/env node
 /**
- * Passwordless local CLI for managing Email MCP Server API keys, permissions,
+ * Passwordless local CLI for managing Email MCP Server mailboxes, API keys, permissions,
  * Web Admin password, Bind IP & Port settings, and audit logs.
  */
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { EncryptedCredentialStore } from '../auth/crypto-store.js';
 import { ROLE_PRESETS } from '../auth/password.js';
+import { accountFields, loadConfig } from '../config.js';
+import { AccountStore } from '../db/account-store.js';
 import { AdminStore } from '../db/admin-store.js';
 import { AuditStore } from '../db/audit-store.js';
 import { openDatabase } from '../db/database.js';
 import { loadEnvFile } from '../env.js';
 import { findExposedFiles, initHome, PATH_SETTINGS } from '../home.js';
-import { ALL_PERMISSION_SCOPES, type PermissionScope } from '../types.js';
+import { AccountAdmin, importAccounts } from '../services/account-admin.js';
+import { ALL_PERMISSION_SCOPES, type AccountConfig, type PermissionScope } from '../types.js';
+
+const ACCOUNT_PROVIDERS = ['imap_password', 'gmail_oauth', 'graph_delegated_oauth', 'graph_app_cert'];
 
 function getDbPath(): string {
   return process.env.SQLITE_DB_PATH?.trim() || './data/email-mcp.db';
@@ -63,6 +69,43 @@ function getListFlag(flags: Map<string, string[]>, name: string): string[] | und
   return vals.flatMap((v) => v.split(/[\s,]+/)).filter(Boolean);
 }
 
+/** Options such as --imap-host as account settings, in the types that these have. */
+function accountOptions(flags: Map<string, string[]>, provider: string): Record<string, unknown> {
+  const fields = accountFields(provider);
+  if (!fields) throw new Error(`Unknown provider '${provider}'. Use ${ACCOUNT_PROVIDERS.join(', ')}.`);
+  const settings: Record<string, unknown> = {};
+  for (const name of flags.keys()) {
+    const field = name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+    if (name === 'provider' || field === 'alias' || !fields.includes(field)) {
+      throw new Error(`--${name} is not a setting of ${provider} accounts that can be given here.`);
+    }
+    const value = getFlag(flags, name)!;
+    if (value === 'none') settings[field] = null;
+    else if (field === 'scopes') settings[field] = getListFlag(flags, name);
+    else if (['autoCcSelf', 'enabled'].includes(field) && ['true', 'false'].includes(value)) settings[field] = value === 'true';
+    else if (['imapPort', 'smtpPort', 'dailySendLimit'].includes(field)) settings[field] = Number(value);
+    else settings[field] = value;
+  }
+  return settings;
+}
+
+/** How to store the sign-in of a new account. */
+function signInStep(account: AccountConfig): string {
+  const { alias, email } = account;
+  switch (account.provider) {
+    case 'imap_password':
+      return `Store its app password: imap-password --account ${alias}`;
+    case 'gmail_oauth':
+      return `Sign in: gmail-oauth login and store, both with --email ${email}, and store with --credential-key ${account.credentialKey}. See scripts/setup-gmail-notes.md.`;
+    case 'graph_delegated_oauth':
+      return `Sign in, with HOTMAIL_CLIENT_ID=${account.clientId} in .env: hotmail-oauth --email ${email} --credential-key ${account.credentialKey}`;
+    case 'graph_app_cert':
+      return account.enabled
+        ? `Put the private key of the certificate at ${account.privateKeyPath}.`
+        : `Create a certificate: m365-account cert ${alias}. Then have the app registered, and run m365-account enable ${alias} <tenantId> <clientId>. See scripts/setup-m365-app-notes.md.`;
+  }
+}
+
 function printHelp(): void {
   console.log(`
 Email MCP Server — Local Admin CLI (no password required)
@@ -87,6 +130,20 @@ Environment variables:
   EMAIL_MCP_HOME   Use this folder instead
   SQLITE_DB_PATH   Path to SQLite database (default: ./data/email-mcp.db)
   ENV_FILE_PATH    Optional .env file to sync BIND_IP/PORT/HOST (default: ./.env)
+
+Account Commands (running servers follow at once):
+  account list [--json]
+  account add <alias> --provider <type> --email <address> [settings]
+              imap_password          IMAP and SMTP with an app password: --imap-host, --smtp-host,
+                                     [--imap-port 993] [--smtp-port 465] [--trusted-authserv-id <host>]
+              gmail_oauth            Gmail
+              graph_delegated_oauth  Personal Outlook.com and Hotmail: --client-id
+              graph_app_cert         Microsoft 365 with a certificate; m365-account fills in the IDs
+              For all: [--display-name "..."] [--auto-cc-self true|false] [--daily-send-limit 20]
+  account update <alias> [settings]  Settings as above; none removes an optional one
+  account enable|disable <alias>
+  account test <alias>               Open the mailbox with the stored sign-in
+  account remove <alias> --yes       Also deletes its sign-in, rules and draft records, and its entry in API keys
 
 API Key Commands:
   key list [--json]
@@ -146,9 +203,7 @@ async function main() {
     console.log(`Folder: ${home}\nCreated: ${created.join(', ') || 'nothing, all files exist'}`);
     const exposed = findExposedFiles(home);
     if (exposed.length > 0) console.warn(`Warning: other users of this computer can read ${exposed.join(', ')}.`);
-    if (created.includes('config/accounts.json')) {
-      console.log('Next: add your accounts to config/accounts.json there, then run this CLI with `password set`.');
-    }
+    if (created.length > 0) console.log('Next: add a mailbox with `account add`, then run this CLI with `password set`.');
     return;
   }
   // Not those from the .env file, which every start reads again
@@ -179,6 +234,75 @@ async function main() {
       const account = getFlag(flags, 'account');
       const logs = auditStore.list({ account, limit: Number.isFinite(limit) ? limit : 50 });
       console.log(JSON.stringify(logs, null, 2));
+      return;
+    }
+
+    if (group === 'account') {
+      const accountStore = new AccountStore(db);
+      const config = loadConfig();
+      // Before any change, which would otherwise count as the end of the file
+      importAccounts(accountStore, config.accountsConfigPath);
+
+      if (sub === 'list') {
+        const accounts = accountStore.list();
+        if (flags.has('json')) console.log(JSON.stringify(accounts, null, 2));
+        else if (accounts.length === 0) console.log('No accounts found. Add one with: account add <alias> --provider <type> --email <address>');
+        else for (const a of accounts) console.log(`${a.alias}  [${a.enabled ? 'ENABLED' : 'DISABLED'}]  ${a.email}  ${a.provider}`);
+        return;
+      }
+      if (!target || !['add', 'update', 'enable', 'disable', 'test', 'remove'].includes(sub ?? '')) {
+        throw new Error('Usage: account list | add | update | enable | disable | test | remove <alias>. Run with `help` for the settings.');
+      }
+
+      const credentials = config.credentialsMasterKey
+        ? new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey)
+        : null;
+      const admin = new AccountAdmin({
+        accounts: accountStore,
+        audit: auditStore,
+        credentials,
+        actor: 'cli:local',
+        lockPath: config.sqliteDbPath,
+      });
+
+      if (sub === 'add') {
+        const provider = getFlag(flags, 'provider') ?? '';
+        const settings = new Map([...flags].filter(([name]) => name !== 'provider'));
+        const account = admin.add({ ...accountOptions(settings, provider), alias: target, provider });
+        console.log(JSON.stringify({ account, nextStep: signInStep(account) }, null, 2));
+        return;
+      }
+      const current = accountStore.get(target);
+      if (sub === 'test') {
+        // Slow to load, and no other command needs it
+        const { createConnection } = await import('../providers/create.js');
+        const { provider } = createConnection(current, credentials, config);
+        try {
+          const result = await provider.healthCheck();
+          console.log(JSON.stringify({ alias: current.alias, ...result }, null, 2));
+          if (!result.ok) process.exitCode = 1;
+        } finally {
+          await provider.close?.();
+        }
+        return;
+      }
+      if (sub === 'remove') {
+        if (!flags.has('yes')) {
+          throw new Error(
+            `This deletes '${current.alias}' (${current.email}) with its stored sign-in, rules and draft records. ` +
+              'The mailbox itself does not change. Add --yes to do it.'
+          );
+        }
+        const { account, unusedCredentialKey, ...removed } = await admin.remove(target);
+        console.log(JSON.stringify({ removed: account.alias, ...removed }, null, 2));
+        if (removed.credential === 'not_deleted') {
+          console.error(`Warning: the stored sign-in '${unusedCredentialKey}' could not be deleted. Revoke it with your mail provider.`);
+        }
+        return;
+      }
+      const patch = sub === 'update' ? accountOptions(flags, current.provider) : { enabled: sub === 'enable' };
+      if (Object.keys(patch).length === 0) throw new Error('Give at least one setting to change.');
+      console.log(JSON.stringify(await admin.update(target, patch), null, 2));
       return;
     }
 

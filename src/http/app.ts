@@ -18,7 +18,7 @@ export interface HttpAppOptions {
     enabled: boolean;
     adminStore: AdminStore;
     auditStore: AuditStore;
-    accounts: AccountConfig[];
+    listAccounts: () => AccountConfig[];
     defaultBindIp: string;
     defaultPort: number;
     defaultListenHost?: string;
@@ -67,7 +67,7 @@ export function createHttpApp(options: HttpAppOptions) {
       createAdminRouter({
         adminStore: options.admin.adminStore,
         auditStore: options.admin.auditStore,
-        accounts: options.admin.accounts,
+        listAccounts: options.admin.listAccounts,
         defaultBindIp: options.admin.defaultBindIp,
         defaultPort: options.admin.defaultPort,
         defaultListenHost: options.admin.defaultListenHost,
