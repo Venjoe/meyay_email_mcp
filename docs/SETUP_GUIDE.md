@@ -218,7 +218,7 @@ All enabled accounts should report `"ok": true`.
 
 > **Security:** Never expose port `3840` directly to the public internet via router port forwarding. Keep it inside **Tailscale** or behind a private TLS reverse proxy (e.g. Caddy on your LAN/tailnet).
 
-The Web console and `/health` answer to IP addresses, `localhost` and names without a dot. To open them under another name, for example that of a reverse proxy or a full Tailscale name, set `ALLOWED_HOSTS=mail.example.com` in `.env` and restart the server; otherwise you get `UNKNOWN_HOST`.
+The Web console and `/health` answer to IP addresses, `localhost` and names without a dot. To open them under another name, for example that of a reverse proxy or a full Tailscale name, set `ALLOWED_HOSTS=mail.example.com` in `.env` and run `docker compose up -d` (`restart` would keep the old settings), or restart the server if you run it without Docker; otherwise you get `UNKNOWN_HOST`.
 
 ### If you need a public address
 

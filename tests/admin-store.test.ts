@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -99,6 +100,17 @@ test('manages API key CRUD, rotate, enable/disable, IP allowlist, and network se
   assert.ok(envText.includes('BIND_IP=100.64.0.10'));
   assert.ok(envText.includes('PORT=4444'));
   assert.ok(envText.includes('OTHER_VAR=keep'));
+
+  // The last of several lines counts when the file is read
+  const twice = path.join(tmpDir, 'twice.env');
+  fs.writeFileSync(twice, 'PORT=1\nPORT=2\n');
+  syncEnvFile(twice, { PORT: '3' });
+  assert.equal(fs.readFileSync(twice, 'utf8'), 'PORT=3\nPORT=3\n');
+  if (process.platform !== 'win32') {
+    const pipe = path.join(tmpDir, 'pipe.env');
+    execFileSync('mkfifo', [pipe]);
+    assert.equal(syncEnvFile(pipe, { PORT: '3' }).updated, false);
+  }
 
   // Direct syncEnvFile handles missing file gracefully
   const missing = syncEnvFile(path.join(tmpDir, 'nope.env'), { PORT: '9999' });

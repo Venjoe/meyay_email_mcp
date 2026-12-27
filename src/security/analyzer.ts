@@ -83,7 +83,11 @@ function authSegments(header: string): string[] {
     if (char === '\\' && (quoted || depth > 0)) i += 1;
     else if (quoted) quoted = char !== '"';
     else if (char === '"' && depth === 0) quoted = true;
-    else if (char === '(') depth += 1;
+    else if (char === '(') {
+      depth += 1;
+      // A comment separates words
+      segments[segments.length - 1] += ' ';
+    }
     else if (char === ')' && depth > 0) depth -= 1;
     else if (depth > 0) continue;
     else if (char === ';') segments.push('');

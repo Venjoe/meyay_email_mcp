@@ -198,6 +198,7 @@ test('only the receiving server header can verify the From domain', () => {
       assert.deepEqual([signals.spf, signals.dmarc, signals.fromDomainVerified], ['pass', 'fail', false], spf);
     }
   }
+  assert.equal(verified('mx.test; dmarc=pass(p=REJECT)header.from=a.test'), true);
   assert.equal(verified('mx.test; spf=pass (never closed smtp.mailfrom=a.test; dmarc=pass'), false);
   assert.equal(verified('mx.test;\r\n dkim=pass header.i=@a.test;\r\n dmarc=pass (p=REJECT sp=NONE) header.from=a.test'), true);
 });

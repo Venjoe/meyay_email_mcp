@@ -236,11 +236,15 @@ export function syncEnvFile(envFilePath: string, updates: Record<string, string>
   // Replacing a symlink would leave its target unchanged
   const resolved = fs.lstatSync(requested).isSymbolicLink() ? fs.realpathSync.native(requested) : requested;
 
+  // Reading a pipe of a password manager again would wait for ever
+  if (!fs.statSync(resolved).isFile()) return { updated: false, detail: `${requested} is not a regular file; saved to SQLite only.` };
+
   let content = readEnvText(resolved);
   for (const [key, value] of Object.entries(updates)) {
-    const lineRegex = new RegExp(`^${key}=.*$`, 'm');
-    if (lineRegex.test(content)) {
-      content = content.replace(lineRegex, `${key}=${value}`);
+    // The last of several lines counts, so all are changed
+    const lines = new RegExp(`^${key}=.*$`, 'gm');
+    if (content.search(lines) >= 0) {
+      content = content.replace(lines, `${key}=${value}`);
     } else {
       const separator = content.endsWith('\n') || content.length === 0 ? '' : '\n';
       content += `${separator}${key}=${value}\n`;
