@@ -14,7 +14,12 @@ import { openDatabase } from '../src/db/database.js';
 /** An installed package with a settings folder, and another folder from which the client starts it. */
 function install(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-stdio-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  // Windows cannot delete files in use, so what a test adds later ends first
+  const cleanups = [() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })];
+  t.after(async () => {
+    for (const cleanup of cleanups.reverse()) await cleanup();
+  });
+  const atEnd = (cleanup: () => unknown) => cleanups.push(cleanup as () => void);
   const installed = path.join(root, 'package');
   fs.cpSync('scripts', path.join(installed, 'scripts'), { recursive: true });
   fs.cpSync('dist-test/src', path.join(installed, 'dist'), { recursive: true });
@@ -47,14 +52,14 @@ function install(t: TestContext) {
   );
   const env = { ...system, HOME: user, USERPROFILE: user, LOCALAPPDATA: path.join(user, 'AppData', 'Local') };
   const db = openDatabase(path.join(home, 'data/email-mcp.db'));
-  t.after(() => db.close());
-  return { command: path.join(installed, 'scripts/meyay-email-mcp.mjs'), home, project, env, keys: new AdminStore(db) };
+  atEnd(() => db.close());
+  return { command: path.join(installed, 'scripts/meyay-email-mcp.mjs'), home, project, env, keys: new AdminStore(db), atEnd };
 }
 
 const key = { accounts: ['work'], scopes: ['mail:read', 'audit:read'], createdBy: 'test' };
 
 test('a client can start the server itself, with the rights of one key', async (t) => {
-  const { command, home, project, env, keys } = install(t);
+  const { command, home, project, env, keys, atEnd } = install(t);
   keys.createApiKey({ clientId: 'desktop', ...key });
   const client = new Client({ name: 'test', version: '1' });
   const transport = new StdioClientTransport({
@@ -63,7 +68,7 @@ test('a client can start the server itself, with the rights of one key', async (
   const errors: Error[] = [];
   client.onerror = (err) => errors.push(err);
   await client.connect(transport);
-  t.after(() => client.close());
+  atEnd(() => client.close());
 
   const names = (await client.listTools()).tools.map((tool) => tool.name);
   assert.ok(names.includes('list_messages'));
@@ -91,7 +96,7 @@ test('a client can start the server itself, with the rights of one key', async (
 });
 
 test('stdio needs a valid key, writes only messages to stdout, and ends with its client', async (t) => {
-  const { command, home, project, env, keys } = install(t);
+  const { command, home, project, env, keys, atEnd } = install(t);
   // Starting is not a request, so the first one fits into any rate limit
   keys.createApiKey({ clientId: 'desktop', ...key, rateLimitPerMin: 2 });
   keys.createApiKey({ clientId: 'remote-only', ...key, allowedIps: ['100.64.*'] });
@@ -118,7 +123,7 @@ test('stdio needs a valid key, writes only messages to stdout, and ends with its
 
   if (process.platform !== 'win32') {
     const child = spawn(process.execPath, [command, 'stdio', 'desktop'], { cwd: project, env, stdio: ['pipe', 'pipe', 'inherit'] });
-    t.after(() => child.kill('SIGKILL'));
+    atEnd(() => child.kill('SIGKILL'));
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...messages[0] })}\n`);
     await once(child.stdout, 'data');
     child.kill('SIGTERM');
@@ -127,11 +132,11 @@ test('stdio needs a valid key, writes only messages to stdout, and ends with its
 });
 
 test('an operation goes on after its request was cancelled and the client left', async (t) => {
-  const { command, project, env, home, keys } = install(t);
+  const { command, project, env, home, keys, atEnd } = install(t);
   keys.createApiKey({ clientId: 'desktop', ...key });
   // Holds the lock of the credential store, for which the operation waits
   const lock = new DatabaseSync(path.join(home, 'data/credentials.enc.lock'));
-  t.after(() => lock.close());
+  atEnd(() => lock.close());
   lock.exec('BEGIN IMMEDIATE');
   const accounts = [{
     alias: 'work', provider: 'gmail_oauth', email: 'work@example.com', displayName: 'Test', credentialKey: 'x',
@@ -140,7 +145,7 @@ test('an operation goes on after its request was cancelled and the client left',
   const child = spawn(process.execPath, [command, 'stdio', 'desktop'], {
     cwd: project, env: { ...env, CREDENTIALS_MASTER_KEY: Buffer.alloc(32).toString('base64') }, stdio: ['pipe', 'pipe', 'inherit'],
   });
-  t.after(() => child.kill('SIGKILL'));
+  atEnd(() => child.kill('SIGKILL'));
   const closed = once(child, 'close');
   const write = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   write({ method: 'initialize', id: 1, params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
