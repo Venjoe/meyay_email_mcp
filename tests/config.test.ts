@@ -35,6 +35,10 @@ test('only one enabled account per mailbox is accepted', () => {
   };
   assert.throws(() => load(account('a', 'me@x.test'), account('b', 'ME@x.test')), /Duplicate account email/);
   assert.equal(load(account('a', 'me@x.test'), account('b', 'me@x.test', false)).length, 2);
+  // What could not be read back from the database is refused before it gets there
+  const oauth = { ...account('a', 'me@x.test'), provider: 'imap_oauth', imapHost: 'i', smtpHost: 's', clientId: 'c', scopes: 'mail', tokenUrl: 'https://id.x.test/token' };
+  assert.throws(() => load(oauth), /deviceUrl or authorizeUrl/);
+  assert.equal(load({ ...oauth, deviceUrl: 'https://id.x.test/device' }).length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

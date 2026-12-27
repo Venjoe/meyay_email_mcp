@@ -507,6 +507,23 @@ test('a draft that was saved but not found is not reported as unsaved', async (t
   assert.equal(folders.get('Draft')!.length, 1);
 });
 
+test('a move whose cleaning up fails is still a move', async (t) => {
+  const { provider, folders, state, add } = fakeMailbox(t, { extensions: [] });
+  const id = add('INBOX', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
+  state.refuseSearch = true;
+  assert.equal((await provider.moveMessage(id, 'archive')).newMessageId, '');
+  assert.equal(folders.get('Archive')!.length, 1);
+  await assert.rejects(provider.getMessage(id, {}), hasCode('MESSAGE_NOT_FOUND'));
+});
+
+test('a server that only knows IMAP4rev2 moves by itself', async (t) => {
+  const { provider, folders, state, add } = fakeMailbox(t, { extensions: ['IMAP4rev2'] });
+  const id = add('INBOX', mail({ Subject: 'one' }));
+  state.refuseFlags = true;
+  await provider.moveMessage(id, 'archive');
+  assert.deepEqual([folders.get('INBOX')!.length, folders.get('Archive')!.length], [0, 1]);
+});
+
 test('a copy whose original cannot be removed is reported', async (t) => {
   const { provider, folders, state, add } = fakeMailbox(t, { extensions: ['UIDPLUS'] });
   const id = add('INBOX', mail({ Subject: 'one' }));

@@ -171,7 +171,8 @@ export function readAccountsFile(filePath: string): AccountConfig[] {
     }
     seenEmails.add(email);
   }
-  return accountsFile.accounts as AccountConfig[];
+  // What the database would not read back must not get into it
+  return accountsFile.accounts.map(parseAccount);
 }
 
 function parseIntEnv(value: string | undefined, fallback: number): number {

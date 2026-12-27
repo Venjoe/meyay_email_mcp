@@ -109,8 +109,9 @@ interface ListCursor {
   hasAttachments?: true;
 }
 
-/** IMAP4rev2 includes both extensions without naming them. */
-const supports = (client: ImapClient, extension: 'MOVE' | 'UIDPLUS') => client.capabilities.has(extension) || client.enabled.has('IMAP4REV2');
+/** IMAP4rev2 includes both extensions without naming them. A server may have it enabled or know nothing else. */
+const supports = ({ capabilities, enabled }: ImapClient, extension: 'MOVE' | 'UIDPLUS') =>
+  capabilities.has(extension) || enabled.has('IMAP4REV2') || (capabilities.has('IMAP4rev2') && !capabilities.has('IMAP4rev1'));
 
 function refused(action: string): AppError {
   return new AppError('IMAP_ERROR', `The mail server did not ${action}.`, 502);
@@ -553,9 +554,14 @@ export class ImapProvider implements MailProvider {
       throw new AppError('MOVE_INCOMPLETE', message, 502);
     }
     // Without UIDPLUS a server can only remove all marked messages, also those that another mail program has marked.
-    // If the original stays, the mark hides it here and in mail programs
-    const marked = supports(client, 'UIDPLUS') ? [] : await client.search({ deleted: true }, { uid: true });
-    if (marked && marked.every((other) => other === uid)) await client.messageDelete(range, { uid: true });
+    // If the original stays, the mark hides it here and in mail programs. The message has moved by now, so a
+    // failure from here on is none of the move
+    try {
+      const marked = supports(client, 'UIDPLUS') ? [] : await client.search({ deleted: true }, { uid: true });
+      if (marked && marked.every((other) => other === uid)) await client.messageDelete(range, { uid: true });
+    } catch {
+      // It stays marked
+    }
     return copied;
   }
 

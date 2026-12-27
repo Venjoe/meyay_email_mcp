@@ -148,13 +148,13 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
     }
     if (line === 'AUTH XOAUTH2') {
       awaitsToken = true;
-      return reply('334 ');
+      return reply('334');
     }
     if (awaitsToken || /^AUTH XOAUTH2 /i.test(line)) {
       if (line.startsWith('AUTH') && line.length > 510) return reply('500 5.5.6 too long');
       const given = awaitsToken ? line : line.split(' ')[2];
       awaitsToken = false;
-      if (isAccepted(given)) return reply('235 ok');
+      if (isAccepted(given)) return reply('235');
       isRefusing = true;
       return reply(`334 ${Buffer.from('{"status":"401"}').toString('base64')}`);
     }

@@ -69,7 +69,7 @@ An `imap_oauth` account signs in to IMAP and SMTP with access tokens (`XOAUTH2`,
 
 All addresses must be `https://`. With `--authorize-url`, register `http://127.0.0.1:8765/` as redirect address for the CLI. For the Web console it is `http://127.0.0.1:3840/admin/oauth/callback`, with the host and port at which you open the console if that is on the same computer.
 
-For example, an own Stalwart server:
+For example, an own Stalwart server. Its OAuth client has to allow the device code and refresh token grants and the scopes below:
 
 ```bash
 meyay-email-mcp account add own --provider imap_oauth --email you@example.com \
@@ -78,7 +78,7 @@ meyay-email-mcp account add own --provider imap_oauth --email you@example.com \
 meyay-email-mcp account sign-in own
 ```
 
-The command asks for the client secret, if your app has one. The sign-in is saved, encrypted, only if both mail servers accept the token for the address of the account. Some servers, Stalwart among them, look only at the token and not at the address. With those, the sign-in service has to tell who signed in: add the scopes `openid` and `email`, otherwise the sign-in is refused with `WRONG_MAILBOX`. `--tls-certificate` does not cover the addresses above; for a private authority set `NODE_EXTRA_CA_CERTS`.
+The command asks for the client secret, if your app has one. The sign-in is saved, encrypted, only if both mail servers accept the token for the address of the account. Some servers, Stalwart among them, look only at the token and not at the address. With those, the sign-in service has to tell who signed in: add the scopes `openid` and `email`, otherwise the sign-in is refused with `WRONG_MAILBOX`. The address counts unless the service marks it as unverified, so use a service in which people cannot enter just any address. `--tls-certificate` does not cover the addresses above; for a private authority set `NODE_EXTRA_CA_CERTS`.
 
 For Gmail and Outlook.com use the account types `gmail_oauth` and `graph_delegated_oauth`, which need no IMAP.
 

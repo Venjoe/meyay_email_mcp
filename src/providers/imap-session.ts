@@ -93,7 +93,7 @@ class LoginRefused extends Error {}
 
 type SmtpAuth = {
   auth: { credentials?: { user: string; pass: string }; user?: string; pass?: string };
-  sendCommand(command: string): Promise<{ status: number }>;
+  sendCommand(command: string): Promise<{ response: string }>;
 };
 
 /** Not called XOAUTH2, for which nodemailer would choose another method and send the token as a password. */
@@ -106,11 +106,13 @@ const MAX_AUTH_TOKEN = 512 - 'AUTH XOAUTH2 \r\n'.length;
 async function smtpToken({ auth, sendCommand }: SmtpAuth): Promise<void> {
   const { user, pass } = auth.credentials ?? auth;
   const token = Buffer.from(`user=${user}\x01auth=Bearer ${pass}\x01\x01`).toString('base64');
-  let answer = await sendCommand(token.length > MAX_AUTH_TOKEN ? 'AUTH XOAUTH2' : `AUTH XOAUTH2 ${token}`);
-  if (token.length > MAX_AUTH_TOKEN && answer.status === 334) answer = await sendCommand(token);
+  // Not its `status`, which is missing for a code without text
+  const send = async (command: string) => (await sendCommand(command)).response.slice(0, 3);
+  let answer = await send(token.length > MAX_AUTH_TOKEN ? 'AUTH XOAUTH2' : `AUTH XOAUTH2 ${token}`);
+  if (token.length > MAX_AUTH_TOKEN && answer === '334') answer = await send(token);
   // Before the refusal the server sends its reason, which has to be answered
-  const { status } = answer.status === 334 ? await sendCommand('') : answer;
-  if (status !== 235) throw new Error('Refused');
+  if (answer === '334') answer = await send('');
+  if (answer !== '235') throw new Error('Refused');
 }
 
 export class ImapSession implements MailSession {
