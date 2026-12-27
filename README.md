@@ -100,10 +100,16 @@ docker compose exec meyay-email-mcp node dist/cli/admin.js key list
 
 ### Without Docker (Windows, macOS, Linux)
 
-Needs Node.js 22.13 or newer. Install the npm package:
+Needs Node.js 22.13 or newer, and Git.
+
+> **Not on npm yet.** Until this note is gone, do not install `meyay-email-mcp` from the npm registry: a package of that name there is not from this project. Build it from the source as shown here.
 
 ```bash
-npm install -g meyay-email-mcp
+git clone https://github.com/Venjoe/meyay_email_mcp.git
+cd meyay_email_mcp
+npm ci
+npm pack
+npm install -g ./meyay-email-mcp-0.1.0.tgz
 meyay-email-mcp init
 ```
 

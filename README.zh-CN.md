@@ -18,10 +18,16 @@
 
 ## 快速开始
 
-需要 Node.js 22.13 或更新版本：
+需要 Node.js 22.13 或更新版本，以及 Git。
+
+> **还没有发布到 npm。** 在这条说明删除之前，请不要从 npm 仓库安装 `meyay-email-mcp`：那里的同名包不是本项目发布的。请按下面的步骤从源码安装。
 
 ```bash
-npm install -g meyay-email-mcp
+git clone https://github.com/Venjoe/meyay_email_mcp.git
+cd meyay_email_mcp
+npm ci
+npm pack
+npm install -g ./meyay-email-mcp-0.1.0.tgz
 meyay-email-mcp init
 meyay-email-mcp password set
 meyay-email-mcp start
