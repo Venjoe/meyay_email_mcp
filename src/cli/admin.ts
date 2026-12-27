@@ -66,14 +66,13 @@ function printHelp(): void {
 Email MCP Server — Local Admin CLI (no password required)
 
 Usage:
-  meyay-email-mcp <command> [subcommand] [options]         npm package
-  npm run admin -- <command> [subcommand] [options]        source folder
-  node dist/cli/admin.js <command> [subcommand] [options]  Docker container
+  meyay-email-mcp <command> [subcommand] [options]    npm package, Docker container
+  npm run admin -- <command> [subcommand] [options]   source folder
 
 Setup:
   init             Create the settings folder with a new master key; existing files are kept
 
-Commands of the npm package only (elsewhere: npm start, and node scripts/<name>.mjs):
+Commands of meyay-email-mcp only (in the source folder: npm start, and node scripts/<name>.mjs):
   start            Run the server
   gmail-oauth login|store, hotmail-oauth, imap-password, m365-account cert|enable
                    Store the sign-in of a mailbox; see scripts/setup-*.md

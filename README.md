@@ -171,6 +171,8 @@ npm test            # Compile + run node:test suite
 npm run check       # Both; run it before every merge
 ```
 
+How to publish a version: [`RELEASING.md`](RELEASING.md).
+
 The GitHub workflow runs the same checks on Linux, macOS and Windows. It is started by hand (**Actions → CI → Run workflow**), before a release or after platform-specific changes.
 
 ## Security Notice
