@@ -79,7 +79,9 @@ export class AuditStore {
 
   /** Replaces what was recorded before an operation, once its result is known. */
   finish(id: number, status: 'ok' | 'error', details: Record<string, unknown>): void {
-    this.db.prepare('UPDATE audit_logs SET status = ?, details_json = ? WHERE id = ?').run(status, JSON.stringify(details), id);
+    this.db
+      .prepare('UPDATE audit_logs SET timestamp = ?, status = ?, details_json = ? WHERE id = ?')
+      .run(new Date().toISOString(), status, JSON.stringify(details), id);
   }
 
   /** Takes back what was recorded before an operation that then did not happen. */

@@ -114,10 +114,10 @@ async function main() {
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    if (transport.idle) return exit();
-    transport.onidle = exit;
     // A draft can wait a minute for its lock before it is sent
     setTimeout(() => process.exit(1), 90_000).unref();
+    transport.onidle = exit;
+    if (transport.idle) exit();
   };
   process.stdin.on('end', stop);
   process.stdin.on('close', stop);

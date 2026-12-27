@@ -153,6 +153,7 @@ async function main() {
   }
   // Not those from the .env file, which every start reads again
   const exportedPaths = PATH_SETTINGS.filter((name) => process.env[name]?.trim());
+  const exportedKey = process.env.CREDENTIALS_MASTER_KEY !== undefined;
   loadEnvFile();
 
   const { positional, flags } = parseFlags(argv);
@@ -473,6 +474,9 @@ async function main() {
             },
           };
           console.log(JSON.stringify({ mcpServers: { email } }, null, 2));
+          if (exportedKey) {
+            console.error('Note: CREDENTIALS_MASTER_KEY comes from your environment. If the client does not have it, add it to .env or to "env" above.');
+          }
           return;
         }
         const net = adminStore.getNetworkSettings({
