@@ -154,12 +154,18 @@ test('Web admin forces password change on first login, manages live keys, and en
 
     // Disabling the key immediately revokes /mcp access (403)
     // As from a form that was opened before the account was removed
-    const staleRes = await fetch(`${baseUrl}/admin/api/keys/live-bot`, {
-      method: 'PATCH',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-CSRF-Token': loginBody.csrfToken },
-      body: JSON.stringify({ accounts: ['work', 'gone'] }),
-    });
-    assert.equal(staleRes.status, 400);
+    for (const [body, status] of [
+      [{ accounts: ['work', 'gone'] }, 400],
+      [{ accounts: ['work'], expectedAccounts: ['work', 'gone'] }, 409],
+      [{ accounts: ['work'], expectedAccounts: ['work'] }, 200],
+    ] as const) {
+      const res = await fetch(`${baseUrl}/admin/api/keys/live-bot`, {
+        method: 'PATCH',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-CSRF-Token': loginBody.csrfToken },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, status);
+    }
 
     const disableRes = await fetch(`${baseUrl}/admin/api/keys/live-bot`, {
       method: 'PATCH',

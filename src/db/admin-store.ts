@@ -309,40 +309,42 @@ export class AdminStore {
 
   /** One-time import of clients.json; a no-op once any API key has ever existed. */
   seedApiKeysOnce(clients: ClientConfig[]): number {
-    // AUTOINCREMENT remembers past rows even after deletion, so revoking every key never
-    // causes the next restart to re-import (and thereby resurrect) the old tokens.
-    const sequence = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'api_keys'").get() as
-      | { seq: number }
-      | undefined;
-    if (sequence && Number(sequence.seq) > 0) return 0;
+    return transaction(this.db, () => {
+      // AUTOINCREMENT remembers past rows even after deletion, so revoking every key never
+      // causes the next restart to re-import (and thereby resurrect) the old tokens.
+      const sequence = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'api_keys'").get() as
+        | { seq: number }
+        | undefined;
+      if (sequence && Number(sequence.seq) > 0) return 0;
 
-    let inserted = 0;
-    const now = new Date().toISOString();
-    const stmt = this.db.prepare(`
-      INSERT OR IGNORE INTO api_keys (
-        client_id, description, token_prefix, token_sha256,
-        accounts_json, scopes_json, enabled, expires_at,
-        allowed_ips_json, rate_limit_per_min, created_by, created_at, updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, 1, NULL, '[]', NULL, 'bootstrap', ?, ?)
-    `);
+      let inserted = 0;
+      const now = new Date().toISOString();
+      const stmt = this.db.prepare(`
+        INSERT OR IGNORE INTO api_keys (
+          client_id, description, token_prefix, token_sha256,
+          accounts_json, scopes_json, enabled, expires_at,
+          allowed_ips_json, rate_limit_per_min, created_by, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, 1, NULL, '[]', NULL, 'bootstrap', ?, ?)
+      `);
 
-    for (const c of clients) {
-      // Skip placeholder hashes from example config
-      if (!/^[a-f0-9]{64}$/i.test(c.tokenSha256)) continue;
-      stmt.run(
-        c.clientId,
-        c.description ?? null,
-        `sha256:${c.tokenSha256.slice(0, 6)}`,
-        c.tokenSha256.toLowerCase(),
-        JSON.stringify(c.accounts),
-        JSON.stringify(c.scopes),
-        now,
-        now
-      );
-      inserted += 1;
-    }
-    return inserted;
+      for (const c of clients) {
+        // Skip placeholder hashes from example config
+        if (!/^[a-f0-9]{64}$/i.test(c.tokenSha256)) continue;
+        stmt.run(
+          c.clientId,
+          c.description ?? null,
+          `sha256:${c.tokenSha256.slice(0, 6)}`,
+          c.tokenSha256.toLowerCase(),
+          JSON.stringify(c.accounts),
+          JSON.stringify(c.scopes),
+          now,
+          now
+        );
+        inserted += 1;
+      }
+      return inserted;
+    });
   }
 
   // ---- Admin Users & Auth ----
@@ -594,6 +596,8 @@ export class AdminStore {
     patch: {
       description?: string | null;
       accounts?: string[];
+      /** The accounts that the new list was based on. */
+      expectedAccounts?: string[];
       scopes?: string[];
       enabled?: boolean;
       expiresAt?: string | null;
@@ -608,6 +612,10 @@ export class AdminStore {
         .get(clientId) as unknown as ApiKeyRow | undefined;
       if (!existing) {
         throw new AppError('CLIENT_NOT_FOUND', `API key '${clientId}' not found.`, 404);
+      }
+
+      if (patch.expectedAccounts && JSON.stringify(patch.expectedAccounts) !== existing.accounts_json) {
+        throw new AppError('KEY_CHANGED', `The accounts of '${clientId}' changed meanwhile. Reload the page and try again.`, 409);
       }
 
       const nextDescription =

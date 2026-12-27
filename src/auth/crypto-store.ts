@@ -114,9 +114,11 @@ export class EncryptedCredentialStore {
     });
   }
 
-  async set(key: string, credential: StoredCredential): Promise<void> {
+  /** `check` can still refuse by throwing at the last moment, when nobody else can change an entry. */
+  async set(key: string, credential: StoredCredential, check?: () => void): Promise<void> {
     return this.withLock(async () => {
       await withFileLock(this.filePath, async () => {
+        check?.();
         const map = this.readMapSync();
         map[key] = credential;
         this.writeMapAtomicSync(map);

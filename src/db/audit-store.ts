@@ -134,7 +134,7 @@ export class AuditStore {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS cnt FROM audit_logs
-         WHERE account = ? AND action = 'send_draft' AND status IN ('ok', 'error') AND timestamp >= ?`
+         WHERE account = ? COLLATE NOCASE AND action = 'send_draft' AND status IN ('ok', 'error') AND timestamp >= ?`
       )
       .get(account, isoSince) as unknown as { cnt: number };
     return Number(row.cnt ?? 0);

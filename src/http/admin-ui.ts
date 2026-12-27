@@ -698,6 +698,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
   function openKeyModal(existing = null) {
     hide($('keyModalAlert'));
     state.editingClientId = existing ? existing.clientId : null;
+    state.editingAccounts = existing ? existing.accounts : [];
     $('keyModalTitle').textContent = existing ? ('修改权限：' + existing.clientId) : '新增 API Key';
     $('kfClientId').value = existing ? existing.clientId : '';
     $('kfClientId').disabled = Boolean(existing);
@@ -869,7 +870,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
           body: JSON.stringify({
             description: $('kfDesc').value,
             // Unchanged ones stay out: an account may have been removed since the form was opened
-            accounts: accounts.join() === state.openedAccounts ? undefined : accounts,
+            ...(accounts.join() === state.openedAccounts ? {} : { accounts, expectedAccounts: state.editingAccounts }),
             scopes,
             expiresAt: expiresVal,
             rateLimitPerMin: rateVal,

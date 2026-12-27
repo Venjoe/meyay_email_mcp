@@ -116,7 +116,7 @@ meyay-email-mcp start
 Claude Desktop, Claude Code and similar programs can run the server themselves, so `meyay-email-mcp start` and a Web Admin password are not needed. Create a key that says what the client may do, and print the configuration for it:
 
 ```bash
-meyay-email-mcp key add desktop --preset assistant-agent --accounts work
+meyay-email-mcp key add desktop --preset assistant-agent --accounts yahoo
 meyay-email-mcp key snippet desktop --stdio
 ```
 

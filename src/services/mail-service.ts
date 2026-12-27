@@ -222,8 +222,10 @@ export class MailService {
         400
       );
     }
+    const { config, provider } = this.resolveAccount(principal, accountAlias);
     const results: SecurityAnalysisResult[] = [];
     for (const id of messageIds) {
+      this.assertCurrent(config.alias, provider);
       results.push(await this.analyzeMessage(principal, accountAlias, id));
     }
     return results;

@@ -74,6 +74,7 @@ const createKeySchema = z.object({
 const updateKeySchema = z.object({
   description: z.string().max(300).nullable().optional(),
   accounts: z.array(z.string().min(1)).min(1).optional(),
+  expectedAccounts: z.array(z.string()).optional(),
   scopes: z.array(z.string().min(1)).min(1).optional(),
   enabled: z.boolean().optional(),
   expiresAt: z.string().nullable().optional(),

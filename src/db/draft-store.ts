@@ -66,7 +66,7 @@ export class DraftStore {
 
   get(account: string, draftId: string): DraftRecord | null {
     const row = this.db
-      .prepare('SELECT * FROM draft_records WHERE account = ? AND draft_id = ?')
+      .prepare('SELECT * FROM draft_records WHERE account = ? COLLATE NOCASE AND draft_id = ? ORDER BY sent_at IS NULL')
       .get(account, draftId) as unknown as DraftRecordRow | undefined;
     if (!row) return null;
     return {
@@ -101,7 +101,7 @@ export class DraftStore {
   }
 
   isReplaced(account: string, draftId: string): boolean {
-    return this.db.prepare('SELECT 1 FROM replaced_drafts WHERE account = ? AND draft_id = ?').get(account, draftId) !== undefined;
+    return this.db.prepare('SELECT 1 FROM replaced_drafts WHERE account = ? COLLATE NOCASE AND draft_id = ?').get(account, draftId) !== undefined;
   }
 
   /** Records content that may be out, for all servers with this database and across restarts. */

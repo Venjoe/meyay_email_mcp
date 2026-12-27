@@ -61,12 +61,13 @@ try {
   const credential = { password, accountHint: account.email, updatedAt: new Date().toISOString() };
   console.error(`Signing in to ${account.imapHost} and ${account.smtpHost} ...`);
   await new ImapSession(account, { get: async () => credential }).verify();
-  if (accounts.getStored(alias).version !== version) {
-    throw new Error(`The account '${alias}' was changed meanwhile. Nothing was saved; run this again.`);
-  }
   await new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey).set(
     account.credentialKey,
-    credential
+    credential,
+    () => {
+      if (accounts.getStored(alias).version === version) return;
+      throw new Error(`The account '${alias}' was changed meanwhile. Nothing was saved; run this again.`);
+    }
   );
   console.log(`Saved the encrypted app password for ${account.email} under '${account.credentialKey}'.`);
 } catch (err) {

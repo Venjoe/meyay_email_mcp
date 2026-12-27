@@ -124,8 +124,8 @@ test('removing an account removes what refers to it, except audit logs', async (
   assert.deepEqual(policy.listRules().map((r) => r.accountScope).sort(), ['global', 'home']);
   // The mailbox can come back, still with copies of drafts that must not be sent (again)
   assert.deepEqual([removed.drafts, drafts.get('work', 'open')], [1, null]);
-  assert.ok(drafts.get('work', 'sent')?.sentAt);
-  assert.equal(drafts.isReplaced('work', 'old'), true);
+  assert.ok(drafts.get('WORK', 'sent')?.sentAt);
+  assert.equal(drafts.isReplaced('WORK', 'old'), true);
   assert.equal(await credentials.get('work'), null);
   assert.equal(audit.list({ account: 'work', limit: 5 }).length, 1);
 
