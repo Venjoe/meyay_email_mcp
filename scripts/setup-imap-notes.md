@@ -73,12 +73,12 @@ For example, an own Stalwart server:
 
 ```bash
 meyay-email-mcp account add own --provider imap_oauth --email you@example.com \
-  --imap-host mail.example.com --smtp-host mail.example.com --client-id meyay-email-mcp --scopes "offline_access" \
+  --imap-host mail.example.com --smtp-host mail.example.com --client-id meyay-email-mcp --scopes "openid email offline_access urn:ietf:params:oauth:scope:mail" \
   --token-url https://mail.example.com/auth/token --device-url https://mail.example.com/auth/device
 meyay-email-mcp account sign-in own
 ```
 
-The command asks for the client secret, if your app has one. The sign-in is saved, encrypted, only if both mail servers accept the token for the address of the account. `--tls-certificate` does not cover the addresses above; for a private authority set `NODE_EXTRA_CA_CERTS`.
+The command asks for the client secret, if your app has one. The sign-in is saved, encrypted, only if both mail servers accept the token for the address of the account. Some servers, Stalwart among them, look only at the token and not at the address. With those, the sign-in service has to tell who signed in: add the scopes `openid` and `email`, otherwise the sign-in is refused with `WRONG_MAILBOX`. `--tls-certificate` does not cover the addresses above; for a private authority set `NODE_EXTRA_CA_CERTS`.
 
 For Gmail and Outlook.com use the account types `gmail_oauth` and `graph_delegated_oauth`, which need no IMAP.
 

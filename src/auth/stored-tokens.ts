@@ -1,7 +1,7 @@
 import { AppError, type GmailOAuthAccountConfig, type ImapOAuthAccountConfig, type Readiness } from '../types.js';
 import type { EncryptedCredentialStore, StoredCredential } from './crypto-store.js';
 import { signInHint, type AccessTokenProvider } from './graph-auth.js';
-import { isRefused } from './oauth-sign-in.js';
+import { describeRefusal, isRefused } from './oauth-sign-in.js';
 
 /** Where the tokens of an account come from. */
 interface TokenService {
@@ -85,17 +85,22 @@ class StoredTokenProvider implements AccessTokenProvider {
 
       const { name, tokenUrl, clientId, scopes } = this.service;
       const secret = current.clientSecret;
+      const form = {
+        client_id: clientId ?? current.clientId!,
+        ...(secret && { client_secret: secret }),
+        grant_type: 'refresh_token',
+        refresh_token: current.refreshToken,
+        ...(scopes && { scope: scopes.join(' ') }),
+      };
       const res = await fetch(tokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: clientId ?? current.clientId!,
-          ...(secret && { client_secret: secret }),
-          grant_type: 'refresh_token',
-          refresh_token: current.refreshToken,
-          ...(scopes && { scope: scopes.join(' ') }),
-        }).toString(),
-      });
+        body: new URLSearchParams(form).toString(),
+        // The form must not go anywhere else, and other accounts wait for the store meanwhile
+        redirect: 'error',
+        signal: AbortSignal.timeout(20_000),
+      }).catch(() => null);
+      if (!res) return { result: new AppError('OAUTH_REFRESH_FAILED', `${name} could not be reached to refresh the token for '${this.config.alias}'.`, 502) };
       const payload = (await res.json().catch(() => ({}))) as {
         access_token?: string;
         refresh_token?: string;
@@ -108,7 +113,7 @@ class StoredTokenProvider implements AccessTokenProvider {
         const hint = refused ? ` The authorization expired or was revoked. ${signInHint(this.config.alias)}` : '';
         const error = new AppError(
           'OAUTH_REFRESH_FAILED',
-          `${name} token refresh failed for '${this.config.alias}': ${payload.error ?? res.status} ${payload.error_description ?? ''}`.trim() +
+          `${name} token refresh failed for '${this.config.alias}': ${describeRefusal(payload, res.status, form)}` +
             hint,
           502
         );
@@ -123,8 +128,9 @@ class StoredTokenProvider implements AccessTokenProvider {
       };
       const refreshToken = payload.refresh_token ?? current.refreshToken;
       const next =
-        refreshToken !== current.refreshToken || current.refusedAt
-          ? { ...current, refreshToken, refusedAt: undefined, updatedAt: new Date().toISOString() }
+        refreshToken !== current.refreshToken || (current.refusedAt && !current.refusedBy)
+          ? // What the mail servers refuse is up to them
+            { ...current, refreshToken, refusedAt: current.refusedBy && current.refusedAt, updatedAt: new Date().toISOString() }
           : undefined;
       return { next, result: payload.access_token };
     });

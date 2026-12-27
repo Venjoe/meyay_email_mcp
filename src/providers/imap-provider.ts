@@ -546,16 +546,16 @@ export class ImapProvider implements MailProvider {
   /** For servers without MOVE. The original goes only after the copy was confirmed. */
   private async copyAndDelete(client: ImapClient, uid: number, destination: string) {
     const range = String(uid);
-    // Without UIDPLUS a server can only remove all marked messages, also those that another mail program has marked
-    const others = supports(client, 'UIDPLUS') ? [] : await client.search({ deleted: true }, { uid: true });
     const copied = await client.messageCopy(range, destination, { uid: true });
     if (!copied) return copied;
     if (!(await client.messageFlagsAdd(range, ['\\Deleted'], { uid: true }))) {
       const message = `The message was copied to '${destination}', but the original could not be removed, so there are two now. Tell the user, and do not move it again.`;
       throw new AppError('MOVE_INCOMPLETE', message, 502);
     }
-    // If it stays, the mark hides it here and in mail programs
-    if (others && others.length === 0) await client.messageDelete(range, { uid: true });
+    // Without UIDPLUS a server can only remove all marked messages, also those that another mail program has marked.
+    // If the original stays, the mark hides it here and in mail programs
+    const marked = supports(client, 'UIDPLUS') ? [] : await client.search({ deleted: true }, { uid: true });
+    if (marked && marked.every((other) => other === uid)) await client.messageDelete(range, { uid: true });
     return copied;
   }
 
@@ -637,8 +637,9 @@ export class ImapProvider implements MailProvider {
     assertMessageFits(mime);
     const saved = await client.append(path, Buffer.from(mime, 'utf8'), ['\\Draft', '\\Seen']);
     if (!saved) throw refused('save the draft');
-    const draftId = saved.uid
-      ? this.encodeId({ path, uidValidity: saved.uidValidity ? String(saved.uidValidity) : await this.open(client, path), uid: saved.uid })
+    // Without UIDVALIDITY the number is a guess of the library
+    const draftId = saved.uid && saved.uidValidity
+      ? this.encodeId({ path, uidValidity: String(saved.uidValidity), uid: saved.uid })
       : await this.findSaved(client, path, messageId);
     if (!draftId) throw refused('return the ID of the saved draft');
     const { ref, loaded } = await this.loadDraft(client, draftId);

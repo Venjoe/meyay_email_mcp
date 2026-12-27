@@ -9,27 +9,39 @@ const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const REFUSED = ['invalid_grant', 'interaction_required', 'consent_required', 'invalid_client', 'unauthorized_client', 'deleted_client'];
 export const isRefused = (error: string | undefined) => error !== undefined && REFUSED.includes(error);
 
-type Answer = { status: number; ok: boolean; body: Record<string, any> };
+/** The reason that a token endpoint gives, without what was sent to it, which some repeat. */
+export function describeRefusal(body: { error?: unknown; error_description?: unknown }, status: number, form: Record<string, string | undefined>): string {
+  let text = `${body.error ?? status} ${body.error_description ?? ''}`.trim();
+  for (const name of ['client_secret', 'refresh_token', 'code', 'code_verifier', 'device_code']) {
+    const secret = form[name];
+    if (secret) for (const written of [secret, encodeURIComponent(secret)]) text = text.replaceAll(written, '…');
+  }
+  return text.slice(0, 500);
+}
+
+type Answer = { status: number; ok: boolean; body: Record<string, any>; form?: Record<string, string> };
 
 async function request(service: string, url: string, init: RequestInit): Promise<Answer> {
   let res: Response;
   try {
-    res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    res = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
     throw new AppError('SIGN_IN_UNREACHABLE', `${service} could not be reached. Nothing was saved.`, 502);
   }
   return { status: res.status, ok: res.ok, body: ((await res.json().catch(() => ({}))) ?? {}) as Record<string, any> };
 }
 
-const post = (service: string, url: string, form: Record<string, string>) =>
-  request(service, url, {
+const post = async (service: string, url: string, form: Record<string, string>): Promise<Answer> => ({
+  ...(await request(service, url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(form).toString(),
-  });
+  })),
+  form,
+});
 
-const refusal = (service: string, { status, body }: Answer) =>
-  new AppError('SIGN_IN_FAILED', `${service} refused: ${body.error ?? status} ${body.error_description ?? ''}`.trim(), 502);
+const refusal = (service: string, { status, body, form = {} }: Answer) =>
+  new AppError('SIGN_IN_FAILED', `${service} refused: ${describeRefusal(body, status, form)}`, 502);
 
 /** The API acts on whichever mailbox signed in, so refuse any other than the configured one. */
 function assertMailbox(signedIn: unknown[], expected: string): void {
@@ -245,10 +257,23 @@ export async function finishGoogleSignIn(signIn: BrowserSignIn, answer: { code?:
 export interface MailTokens {
   accessToken: string;
   refreshToken: string;
+  /** The names of who signed in, if the service told them. */
+  names: string[];
+}
+
+/** From the ID token of OpenID Connect. It comes straight from the service, so its signature adds nothing. */
+function namesIn(idToken: unknown): string[] {
+  try {
+    const claims = JSON.parse(Buffer.from(String(idToken).split('.')[1]!, 'base64url').toString('utf8'));
+    const verified = claims.email_verified === false ? [] : [claims.email];
+    return [...verified, claims.preferred_username, claims.upn].filter((name) => typeof name === 'string').map((name) => name.trim().toLowerCase());
+  } catch {
+    return [];
+  }
 }
 
 const serviceOf = (account: ImapOAuthAccountConfig) => new URL(account.tokenUrl).hostname;
-const mailTokens = ({ body }: Answer): MailTokens => ({ accessToken: body.access_token, refreshToken: body.refresh_token });
+const mailTokens = ({ body }: Answer): MailTokens => ({ accessToken: body.access_token, refreshToken: body.refresh_token, names: namesIn(body.id_token) });
 const clientForm = (account: ImapOAuthAccountConfig, secret?: string) => ({ client_id: account.clientId, ...(secret && { client_secret: secret }) });
 
 export const requestMailCode = (account: ImapOAuthAccountConfig, secret?: string) =>

@@ -60,12 +60,18 @@ interface Options {
   capabilities?: string;
   /** The access tokens that both servers accept. */
   tokens?: string[];
+  /** Whether the address counts, or only the token. */
+  checksAddress?: boolean;
 }
 
-async function mailServers(t: TestContext, { security = 'tls', offersStartTls = true, capabilities = '', tokens = [] }: Options = {}) {
+async function mailServers(t: TestContext, { security = 'tls', offersStartTls = true, capabilities = '', tokens = [], checksAddress = true }: Options = {}) {
   /** What the servers got, with whether it was encrypted. */
   const imap: string[] = [];
   const smtp: string[] = [];
+  const isAccepted = (given = '') => {
+    const text = Buffer.from(given, 'base64').toString();
+    return tokens.some((token) => (checksAddress ? given === xoauth2(token) : text.includes(`Bearer ${token}\x01`)));
+  };
   const state = { deleted: false, gone: false };
   const imapPort = await listen(t, security === 'tls', '* OK ready', (line, reply, isSecure) => {
     imap.push(`${isSecure ? 'tls' : 'plain'} ${line.replace(/^\S+ /, '')}`);
@@ -83,7 +89,7 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
       case 'LOGIN':
         return auth(line.includes(PASSWORD));
       case 'AUTHENTICATE':
-        return auth(tokens.some((token) => words[2] === xoauth2(token)));
+        return auth(isAccepted(words[2]));
       case 'ID':
         reply('* ID ("name" "Test" "vendor" "Test")');
         return ok();
@@ -140,7 +146,7 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
       return true;
     }
     if (/^AUTH XOAUTH2 /i.test(line)) {
-      if (tokens.some((token) => line.endsWith(xoauth2(token)))) return reply('235 ok');
+      if (isAccepted(line.split(' ')[2])) return reply('235 ok');
       isRefusing = true;
       return reply(`334 ${Buffer.from('{"status":"401"}').toString('base64')}`);
     }
@@ -202,6 +208,13 @@ test('the port decides about encryption unless the account says otherwise', asyn
   assert.deepEqual(of({ imapPort: 143, smtpPort: 587 }), ['starttls', 'starttls']);
   assert.deepEqual(of({ imapPort: 1143, smtpPort: 1025 }), ['tls', 'starttls']);
   assert.deepEqual(of({ imapPort: 143, imapSecurity: 'tls', smtpPort: 465, smtpSecurity: 'starttls' }), ['tls', 'starttls']);
+});
+
+test('finds out whether the servers look at the address', async (t) => {
+  for (const checksAddress of [true, false]) {
+    const { account } = await mailServers(t, { tokens: ['t'], checksAddress });
+    assert.equal(await ImapSession.checksAddress(account(), 't'), checksAddress);
+  }
 });
 
 test('a refused password is not tried again at once', async (t) => {

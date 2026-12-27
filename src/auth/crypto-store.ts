@@ -22,7 +22,7 @@ export interface StoredCredential {
   updatedAt: string;
   /** Set while the mail server or the sign-in service refuses it, so that a person has to sign in again. */
   refusedAt?: string;
-  /** IMAP accounts only: which of the two servers refuse the password. */
+  /** IMAP accounts only: which of the two servers refuse the sign-in. */
   refusedBy?: MailServer[];
   accountHint?: string;
   /** Google requires both with every refresh. Other services may want only the secret, or none. */

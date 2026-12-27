@@ -43,9 +43,10 @@ async function setup(t: TestContext) {
     provider: { healthCheck: async () => (mailbox.opened.push(account), { ok: mailbox.ok, detail: 'AADSTS700027' }) } as never,
   });
   /** What the mail servers were given, and whether they accept it. */
-  const mailServers = { accept: true, tokens: [] as string[] };
+  const mailServers = { accept: true, checksAddress: true, tokens: [] as string[] };
   const signIns = new SignIns({
     accounts, audit: auditStore, credentials, accountAdmin, connect,
+    checksAddress: async () => mailServers.checksAddress,
     verifyMail: async (account, { password }, accessToken) => {
       if (account.provider === 'imap_oauth') {
         mailServers.tokens.push(accessToken!);
@@ -440,13 +441,17 @@ test('IMAP with OAuth: a code or a page, and only what both mail servers accept 
   const realTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', ((fn: () => void, ms: number, ...args: []) => realTimeout(fn, Math.min(ms, 5), ...args)) as never);
   const sent: Array<[string, URLSearchParams]> = [];
+  let idToken: string | undefined;
+  let refusal: object | undefined;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const form = new URLSearchParams(String(init.body));
     sent.push([url, form]);
+    assert.equal(init.redirect, 'error');
+    if (refusal) return Response.json(refusal, { status: 400 });
     if (url === 'https://id.x.test/device') {
       return Response.json({ user_code: 'WXYZ', device_code: 'dev', verification_uri: 'https://id.x.test/go', interval: 5, expires_in: 900 });
     }
-    return Response.json({ access_token: `at-${sent.length}`, refresh_token: 'rt', expires_in: 3600 });
+    return Response.json({ access_token: `at-${sent.length}`, refresh_token: 'rt', id_token: idToken, expires_in: 3600 });
   });
   const settings = {
     email: 'me@x.test', imapHost: 'imap.x.test', smtpHost: 'smtp.x.test', clientId: 'my_app', scopes: 'mail offline_access',
@@ -474,9 +479,33 @@ test('IMAP with OAuth: a code or a page, and only what both mail servers accept 
   assert.deepEqual(stored, { refreshToken: 'rt', clientSecret: 'hush', servers: signInServers(accounts.get('own') as never), accountHint: 'me@x.test' });
   assert.match(mailServers.tokens.at(-1)!, /^at-/);
 
+  // A server that looks only at the token needs to know who signed in
+  mailServers.checksAddress = false;
+  for (const [email, expected] of [[undefined, 'WRONG_MAILBOX'], ['other@x.test', 'WRONG_MAILBOX'], ['Me@x.test', undefined]]) {
+    idToken = email && `h.${Buffer.from(JSON.stringify({ email })).toString('base64url')}.s`;
+    const { id } = (await start('hush')).body;
+    assert.equal((await settled(() => call('GET', `/accounts/own/sign-in/${id}`))).code, expected);
+  }
+  mailServers.checksAddress = true;
+  refusal = { error: 'invalid_request', error_description: 'client_secret=hush is wrong' };
+  const echoed = await start();
+  assert.match(echoed.body.message, /client_secret=… is wrong/);
+
   // The stored sign-in is used for these servers only
   const token = () => new ImapOAuthTokenProvider(accounts.get('own') as never, signInServers(accounts.get('own') as never), credentials).getAccessToken();
+  refusal = { error: 'server_error', error_description: 'got rt and hush' };
+  await assert.rejects(token(), (err: Error) => /got … and …/.test(err.message));
+  refusal = undefined;
+  // A new token does not clear what a mail server refuses
+  await credentials.set('own', { ...(await credentials.get('own'))!, refusedAt: 'then', refusedBy: ['smtp'] });
   await token();
+  assert.equal((await credentials.get('own'))!.refusedAt, 'then');
+  const session = new ImapSession(accounts.get('own') as never, credentials, { getAccessToken: async () => 'at' }) as unknown as { login(): Promise<object>; mark(login: object, server: string, refused: boolean): Promise<void> };
+  const login = await session.login();
+  await session.mark(login, 'smtp', false);
+  assert.equal((await credentials.get('own'))!.refusedAt, undefined);
+  await session.mark(login, 'imap', true);
+  assert.deepEqual((await credentials.get('own'))!.refusedBy, ['imap']);
   const [url, form] = sent.at(-1)!;
   assert.equal(url, 'https://id.x.test/token');
   assert.deepEqual(Object.fromEntries(form), { client_id: 'my_app', client_secret: 'hush', grant_type: 'refresh_token', refresh_token: 'rt', scope: 'mail offline_access' });

@@ -135,7 +135,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
       }),
     append: async (path: string, content: Buffer, flags: string[]) => {
       add(path, content.toString('utf8'), flags);
-      return hasUidPlus ? { destination: path, uid: state.nextUid - 1, uidValidity: state.uidValidity } : { destination: path };
+      return hasUidPlus ? { destination: path, uid: state.nextUid - 1, uidValidity: state.uidValidity } : { destination: path, uid: 1 };
     },
     status: async (path: string) => ({ path, uidNext: state.nextUid }),
     messageMove: async (range: string, destination: string) => transfer(range, destination, true),

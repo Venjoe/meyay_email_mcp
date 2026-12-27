@@ -127,6 +127,7 @@ export class ImapSession implements MailSession {
 
   private async login(renew = false): Promise<Login> {
     const secret = this.tokens ? await this.tokens.getAccessToken(renew) : await this.password();
+    if (this.tokens) this.refusedBy = (await this.store?.get(this.account.credentialKey))?.refusedBy ?? [];
     if (this.authFailure?.secret === secret && Date.now() < this.authFailure.until) throw this.authError();
     return { secret, isToken: this.tokens !== null };
   }
@@ -144,15 +145,13 @@ export class ImapSession implements MailSession {
 
   /** Keeps whether the server refuses the password, so that the web console can tell which accounts need a person. */
   private async mark({ secret, isToken }: Login, server: MailServer, refused: boolean): Promise<void> {
-    // The sign-in service says when a refresh token no longer counts
-    if (isToken) return;
     if (this.refusedBy.includes(server) === refused || !this.store?.update) return;
     const change = (list: MailServer[]) => [...list.filter((other) => other !== server), ...(refused ? [server] : [])];
     this.refusedBy = change(this.refusedBy);
     await this.store
       .update(this.account.credentialKey, async (current) => {
         // Not one that was entered meanwhile
-        if (current?.password !== secret) return { result: null };
+        if (!current || (isToken ? !current.refreshToken : current.password !== secret)) return { result: null };
         const refusedBy = change(current.refusedBy ?? []);
         const refusal = refusedBy.length > 0 ? { refusedAt: current.refusedAt ?? new Date().toISOString(), refusedBy } : { refusedAt: undefined, refusedBy: undefined };
         return { next: { ...current, ...refusal }, result: null };
@@ -384,6 +383,27 @@ export class ImapSession implements MailSession {
       const { code, responseCode } = err as { code?: string; responseCode?: number };
       throw new AppError('SMTP_ERROR', `Signing in to ${this.account.smtpHost} failed: ${responseCode ?? code ?? 'no connection'}.`, 502);
     }
+  }
+
+  /**
+   * Whether both servers refuse the token under a made-up address. Some look only at the token and open the
+   * mailbox of whoever signed in, whatever address they are given.
+   */
+  static async checksAddress(account: ImapAccountConfig, accessToken: string): Promise<boolean> {
+    const email = `check-${crypto.randomBytes(6).toString('hex')}@${account.email.split('@')[1]}`;
+    const isRefused = async (check: (session: ImapSession) => Promise<void>) => {
+      const session = new ImapSession({ ...account, email }, null, { getAccessToken: async () => accessToken });
+      try {
+        await check(session);
+        return false;
+      } catch (err) {
+        if (err instanceof AppError && err.code === 'MAIL_AUTH_FAILED') return true;
+        throw err;
+      } finally {
+        await session.close();
+      }
+    };
+    return (await isRefused((session) => session.run('login', (client) => client.noop()))) && (await isRefused((session) => session.verifySending()));
   }
 
   /** Signs in to both servers once, to check a sign-in before it is stored. */

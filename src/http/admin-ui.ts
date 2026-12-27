@@ -926,7 +926,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     MAIL_AUTH_FAILED: '邮件服务器拒绝了登录。请确认已开启 IMAP；用密码时，确认用的是应用专用密码（或授权码）。',
     UNTRUSTED_CERTIFICATE: '服务器的证书不受信任，没有登录。如果是自建服务器或 Proton Bridge，请把它的证书粘贴到「额外信任的证书」；否则请检查服务器名是否填对。',
     UNSUPPORTED_MAIL_SERVER: '这个邮件服务器不支持这种登录方式。',
-    WRONG_MAILBOX: '登录的不是这个账户填写的邮箱，没有保存。',
+    WRONG_MAILBOX: '登录的不是这个账户填写的邮箱，或者无法确认，没有保存。',
     SIGN_IN_EXPIRED: '登录已超时，没有保存。请重新开始。',
     SIGN_IN_UNREACHABLE: '连不上登录服务，没有保存。请检查服务器的网络。',
     INVALID_GOOGLE_CLIENT: '这不是可用的 OAuth 客户端文件。请从 Google Cloud 下载「桌面应用」类型的 client_secret JSON 文件。',
