@@ -111,7 +111,9 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
         return ok('[READ-WRITE] done');
       case 'UID FETCH': {
         const headers = 'Message-ID: <m@x.test>\r\n\r\n';
-        if (!state.gone) reply(`* 1 FETCH (UID 5 FLAGS (${state.deleted ? '\\Deleted' : ''}) BODY[HEADER.FIELDS (Message-ID)] {${headers.length}}\r\n${headers})`);
+        // The moved message in its new folder
+        if (line.includes(' 9:* ')) reply(`* 2 FETCH (UID 9 FLAGS () BODY[HEADER.FIELDS (Message-ID)] {${headers.length}}\r\n${headers})`);
+        else if (!state.gone) reply(`* 1 FETCH (UID 5 FLAGS (${state.deleted ? '\\Deleted' : ''}) BODY[HEADER.FIELDS (Message-ID)] {${headers.length}}\r\n${headers})`);
         return ok();
       }
       case 'UID COPY':
@@ -120,7 +122,7 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
         reply('* STATUS Trash (UIDNEXT 9)');
         return ok();
       case 'UID SEARCH':
-        reply(/DELETED/.test(line) ? '* SEARCH' : '* SEARCH 2 9');
+        reply('* SEARCH');
         return ok();
       case 'UID STORE':
         state.deleted = true;

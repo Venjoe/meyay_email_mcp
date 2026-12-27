@@ -513,12 +513,27 @@ export class ImapProvider implements MailProvider {
   // Changing messages
   // -------------------------------------------------------------------------
 
+  /**
+   * The messages with this Message-ID in the open folder, from `firstUid` on. They are compared here, because
+   * some servers, such as Stalwart, do not search this header and answer as if there was no such message.
+   */
+  private async withMessageId(client: ImapClient, messageId: string, firstUid: number): Promise<number[]> {
+    const loaded = await client.fetchAll(`${firstUid}:*`, { uid: true, headers: ['message-id'] }, { uid: true });
+    // `*` is the last message, also if that is before the first one asked for
+    return loaded.filter((m) => m.uid >= firstUid && headerOf(payloadOf(m), 'Message-ID') === messageId).map((m) => m.uid);
+  }
+
+  /** The UID that the next message in the folder gets at least. */
+  private async nextUid(client: ImapClient, path: string): Promise<number | undefined> {
+    const status = await client.status(path, { uidNext: true });
+    return (status && status.uidNext) || undefined;
+  }
+
   /** The ID of the only message with this Message-ID in the folder, from `firstUid` on. */
   private async findSaved(client: ImapClient, path: string, messageId: string, firstUid = 1): Promise<string> {
     const uidValidity = await this.open(client, path);
     await client.noop();
-    const found = await client.search({ header: { 'Message-ID': messageId } }, { uid: true });
-    const uids = (found || []).filter((uid) => uid >= firstUid);
+    const uids = await this.withMessageId(client, messageId, firstUid);
     return uids.length === 1 ? this.encodeId({ path, uidValidity, uid: uids[0]! }) : '';
   }
 
@@ -529,8 +544,8 @@ export class ImapProvider implements MailProvider {
     if (!supports(client, 'UIDPLUS')) {
       const [message] = await client.fetchAll(String(uid), { uid: true, headers: ['message-id'] }, { uid: true });
       const messageId = message ? headerOf(payloadOf(message), 'Message-ID') : '';
-      const status = messageId && (await client.status(destination, { uidNext: true }));
-      if (messageId && status && status.uidNext) search = { messageId, firstUid: status.uidNext };
+      const firstUid = messageId && (await this.nextUid(client, destination));
+      if (firstUid) search = { messageId, firstUid };
     }
     const moved = supports(client, 'MOVE')
       ? await client.messageMove(String(uid), destination, { uid: true })
@@ -645,13 +660,14 @@ export class ImapProvider implements MailProvider {
     const messageId = this.newMessageId();
     const mime = buildMime({ ...message, messageId, date: new Date() });
     assertMessageFits(mime);
+    const firstUid = supports(client, 'UIDPLUS') ? undefined : await this.nextUid(client, path);
     const saved = await client.append(path, Buffer.from(mime, 'utf8'), ['\\Draft', '\\Seen']);
     if (!saved) throw refused('save the draft');
     try {
       // Without UIDVALIDITY the number is a guess of the library
       const draftId = saved.uid && saved.uidValidity
         ? this.encodeId({ path, uidValidity: String(saved.uidValidity), uid: saved.uid })
-        : await this.findSaved(client, path, messageId);
+        : await this.findSaved(client, path, messageId, firstUid);
       if (!draftId) throw refused('return the ID of the saved draft');
       const { ref, loaded } = await this.loadDraft(client, draftId);
       return { ...this.snapshot(ref, loaded), autoCcApplied };
@@ -726,12 +742,20 @@ export class ImapProvider implements MailProvider {
     });
   }
 
-  private async isInSent(client: ImapClient, messageId: string): Promise<boolean> {
+  /** `savedAt` is when the draft was saved: what was sent from it is newer. */
+  private async isInSent(client: ImapClient, messageId: string, savedAt: string | undefined): Promise<boolean> {
     await this.open(client, await this.specialPath(client, 'sent'));
     await client.noop();
     const found = await client.search({ header: { 'Message-ID': messageId } }, { uid: true });
     if (!found) throw refused('search the sent folder');
-    return found.length > 0;
+    if (found.length > 0) return true;
+    // This can also mean that the server does not search this header. Only the day counts, in the server's time zone
+    const since = savedAt ? { since: new Date(Date.parse(savedAt) - 2 * 86_400_000) } : { all: true };
+    const recent = await client.search(since, { uid: true });
+    if (!recent) throw refused('search the sent folder');
+    if (recent.length === 0) return false;
+    const firstUid = recent.reduce((first, uid) => Math.min(first, uid));
+    return (await this.withMessageId(client, messageId, firstUid)).length > 0;
   }
 
   /**
@@ -749,12 +773,12 @@ export class ImapProvider implements MailProvider {
       const { ref, loaded } = await this.loadDraft(client, draftId);
       const files = await this.downloadFiles(client, ref.uid, loaded.files);
       const messageId = headerOf(loaded.payload, 'Message-ID') || this.newMessageId();
-      if (await this.isInSent(client, messageId)) throw alreadySent();
+      if (await this.isInSent(client, messageId, loaded.receivedAt)) throw alreadySent();
       const { message } = composeUpdate(this.snapshot(ref, loaded), loaded.payload, files, {}, this.email, false);
-      return { ref, messageId, message: { ...message, from: this.email, messageId, date: new Date() } };
+      return { ref, messageId, savedAt: loaded.receivedAt, message: { ...message, from: this.email, messageId, date: new Date() } };
     });
 
-    const { message, messageId, ref } = prepared;
+    const { message, messageId, savedAt, ref } = prepared;
     const recipients = [...new Set([...message.to, ...message.cc, ...message.bcc].map(lowerDomain))];
     const mime = buildMime({ ...message, bcc: [] });
     // Only the files of drafts from other mail programs have been checked so far
@@ -764,7 +788,7 @@ export class ImapProvider implements MailProvider {
     // The message is out. A failure from here on must not look like a failed sending.
     this.blockedDrafts.set(draftId, 'sent');
     try {
-      await this.fileSentMessage(ref, messageId, buildMime(message));
+      await this.fileSentMessage(ref, messageId, savedAt, buildMime(message));
     } catch {
       console.error(JSON.stringify({ event: 'sent_message_not_filed', account: this.accountAlias }));
     }
@@ -772,11 +796,11 @@ export class ImapProvider implements MailProvider {
   }
 
   /** Some servers store sent mail themselves, a moment later. Add a copy only if this one does not. */
-  private async fileSentMessage(ref: MessageRef, messageId: string, copy: string): Promise<void> {
+  private async fileSentMessage(ref: MessageRef, messageId: string, savedAt: string | undefined, copy: string): Promise<void> {
     let stored = false;
     for (let attempt = 0; attempt < 3 && !stored; attempt += 1) {
       if (attempt > 0) await sleep(this.sentCheckDelayMs);
-      stored = await this.read('check sent folder', (client) => this.isInSent(client, messageId));
+      stored = await this.read('check sent folder', (client) => this.isInSent(client, messageId, savedAt));
     }
     await this.session.run('file sent message', async (client) => {
       if (!stored) await client.append(await this.specialPath(client, 'sent'), Buffer.from(copy, 'utf8'), ['\\Seen']);

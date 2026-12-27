@@ -61,7 +61,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
   const allFolders = [...FOLDERS, ...extraFolders];
   t.mock.method(console, 'error', () => {});
   const folders = new Map(allFolders.map(([path]) => [path, [] as Stored[]]));
-  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, limitSearch: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
+  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, limitSearch: false, ignoresHeaders: false, refuseAll: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
   const searches: SearchObject[] = [];
   const outgoing: Array<{ envelope: SmtpEnvelope; message: string }> = [];
   const add = (path: string, raw: string, flags: string[] = [], date = new Date('2026-12-20T10:00:00Z')) => {
@@ -71,8 +71,8 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
   };
   let open = '';
   const pick = (range: string) => {
-    const uids = range.split(',').map(Number);
-    return folders.get(open)!.filter((m) => uids.includes(m.uid));
+    const uids = range.split(',').map((part) => part.split(':').map((uid) => (uid === '*' ? Infinity : Number(uid))));
+    return folders.get(open)!.filter((m) => uids.some(([first, last = first]) => m.uid >= first! && m.uid <= last!));
   };
   const setFlags = (change: 'add' | 'delete') => async (range: unknown, flags: string[]) => {
     if (state.refuseFlags) return false;
@@ -117,15 +117,21 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
       searches.push({ ...query, seq: open });
       const max = query.uid ? Number(String(query.uid).split(':')[1]) : Infinity;
       const messageId = query.header?.['Message-ID'];
+      // Some servers do not search this header, and do not say so
+      if (messageId && state.ignoresHeaders) return [];
+      // Servers compare days, not times
+      const since = query.since ? Date.parse(new Date(query.since).toISOString().slice(0, 10)) : 0;
       return folders
         .get(open)!
         .filter((m) => !('deleted' in query) || Boolean(query.deleted) === m.flags.has('\\Deleted'))
         .filter((m) => m.uid <= max && (!('seen' in query) || Boolean(query.seen) === m.flags.has('\\Seen')))
+        .filter((m) => m.date.getTime() >= since)
         .filter((m) => !messageId || m.raw.includes(`Message-ID: ${String(messageId)}`))
         .map((m) => m.uid);
     },
-    fetchAll: async (range: string, query: { bodyParts?: Array<string | { key: string; maxLength: number }> }) =>
-      pick(range).map((m) => {
+    fetchAll: async (range: string, query: { bodyParts?: Array<string | { key: string; maxLength: number }> }) => {
+      if (state.refuseAll) throw new Error('no');
+      return pick(range).map((m) => {
         const { node, parts } = parse(m.raw);
         const bodyParts = new Map(
           query.bodyParts?.map((p) =>
@@ -134,7 +140,8 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
         );
         const headers = Buffer.from(m.raw.slice(0, m.raw.indexOf('\r\n\r\n') + 4));
         return { uid: m.uid, flags: m.flags, internalDate: m.date, bodyStructure: node, headers, bodyParts } as unknown as FetchMessageObject;
-      }),
+      });
+    },
     append: async (path: string, content: Buffer, flags: string[]) => {
       add(path, content.toString('utf8'), flags);
       return hasUidPlus ? { destination: path, uid: state.nextUid - 1, uidValidity: state.uidValidity } : { destination: path, uid: 1 };
@@ -403,6 +410,26 @@ test('sending delivers the reviewed content once and hides Bcc', async (t) => {
   }
 });
 
+for (const ignoresHeaders of [false, true]) {
+  test(`a draft that is in the sent folder is not sent again${ignoresHeaders ? ', also if the server does not search headers' : ''}`, async (t) => {
+    const { provider, folders, state, outgoing, add } = fakeMailbox(t);
+    state.ignoresHeaders = ignoresHeaders;
+    const raw = mail({ From: SELF, To: 'a@x.test', Subject: 's', 'Message-ID': '<sent@x.test>' });
+    add('Sent', mail({ Subject: 'older' }), [], new Date('2020-01-01'));
+    // The clocks and time zones of the two may differ
+    add('Sent', raw, ['\\Seen'], new Date('2026-12-19T23:00:00Z'));
+    const draftId = add('Draft', raw, ['\\Draft']);
+    await assert.rejects(provider.sendDraft(draftId), hasCode('ALREADY_SENT'));
+    assert.equal(outgoing.length, 0);
+
+    // A copy that the server stores itself is found too, so there is no second one
+    state.savesSent = true;
+    const draft = await provider.createDraft({ to: ['a@x.test'], subject: 'new', body: 'x' }, false);
+    await provider.sendDraft(draft.draftId);
+    assert.equal(folders.get('Sent')!.length, 3);
+  });
+}
+
 test('a stored draft is sent as reviewed, without parts the review does not show', async (t) => {
   const { provider, outgoing, add } = fakeMailbox(t);
   const raw = `From: ${SELF}\r\nTo: a@x.test\r\nSubject: s\r\nX-Hidden: secret\r\nContent-Type: multipart/alternative; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nHIDDEN\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>shown</p>\r\n--b--`;
@@ -466,9 +493,10 @@ test('a file name encoded many times over is decoded only so far, and then stays
   assert.equal(saved.attachments[0]!.name, draft.attachments[0]!.name);
 });
 
-for (const extensions of [['UIDPLUS'], ['MOVE'], []]) {
-  test(`moving and drafts work with only [${extensions}]`, async (t) => {
-    const { provider, folders, add } = fakeMailbox(t, { extensions });
+for (const [extensions, ignoresHeaders] of [[['UIDPLUS'], false], [['MOVE'], false], [[], false], [[], true]] as const) {
+  test(`moving and drafts work with only [${extensions}]${ignoresHeaders ? ' and no search for headers' : ''}`, async (t) => {
+    const { provider, folders, state, add } = fakeMailbox(t, { extensions: [...extensions] });
+    state.ignoresHeaders = ignoresHeaders;
     const id = add('INBOX', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
     // Another copy that was there before is not mistaken for the moved message
     add('Archive', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
@@ -486,7 +514,7 @@ for (const extensions of [['UIDPLUS'], ['MOVE'], []]) {
     assert.deepEqual([folders.get('Draft')!.length, folders.get('Sent')!.length, folders.get('Trash')!.length], [0, 1, 2]);
     // Without a Message-ID the new ID is unknown, which is no failure
     const nameless = await provider.moveMessage(add('INBOX', mail({ Subject: 'two' })), 'archive');
-    assert.equal(nameless.newMessageId === '', !extensions.includes('UIDPLUS'));
+    assert.equal(nameless.newMessageId === '', !extensions.some((name) => name === 'UIDPLUS'));
   });
 }
 
@@ -503,7 +531,7 @@ test('without MOVE and UIDPLUS, messages that another program has marked as dele
 
 test('a draft that was saved but not found is not reported as unsaved', async (t) => {
   const { provider, folders, state } = fakeMailbox(t, { extensions: [] });
-  state.refuseSearch = true;
+  state.refuseAll = true;
   await assert.rejects(provider.createDraft({ to: ['a@x.test'], subject: 's', body: 'b', bodyType: 'text' }, false), hasCode('DRAFT_SAVED_UNREAD'));
   assert.equal(folders.get('Draft')!.length, 1);
 });
@@ -512,8 +540,8 @@ test('a move whose cleaning up fails is still a move', async (t) => {
   const { provider, folders, state, add } = fakeMailbox(t, { extensions: [] });
   const id = add('INBOX', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
   state.refuseSearch = true;
-  assert.equal((await provider.moveMessage(id, 'archive')).newMessageId, '');
-  assert.equal(folders.get('Archive')!.length, 1);
+  const moved = await provider.moveMessage(id, 'archive');
+  assert.equal((await provider.getMessage(moved.newMessageId, {})).subject, 'one');
   await assert.rejects(provider.getMessage(id, {}), hasCode('MESSAGE_NOT_FOUND'));
 });
 
