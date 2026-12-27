@@ -218,6 +218,24 @@ All enabled accounts should report `"ok": true`.
 
 > **Security:** Never expose port `3840` directly to the public internet via router port forwarding. Keep it inside **Tailscale** or behind a private TLS reverse proxy (e.g. Caddy on your LAN/tailnet).
 
+### If you need a public address
+
+Some clients, such as web-based agents, cannot join your private network. Do not forward the port for them. Use a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), which needs no open port, together with Cloudflare Access, which turns strangers away before they reach the server:
+
+1. Leave `BIND_IP=127.0.0.1` and run `cloudflared` on the same computer.
+2. Publish only `/mcp`. The Web console and `/health`, which lists your account names, stay private:
+   ```yaml
+   ingress:
+     - hostname: mail-mcp.example.com
+       path: ^/mcp$
+       service: http://127.0.0.1:3840
+     - service: http_status:404
+   ```
+3. Create an Access application for the host name **before** the tunnel runs, with a policy of the type *Service Auth* and a service token for each client. The client then sends the headers `CF-Access-Client-Id` and `CF-Access-Client-Secret` in addition to its API key.
+4. Give these API keys an expiry date, few accounts and few scopes. Leave out `draft:send` if you can.
+
+Behind a tunnel or reverse proxy the server sees the address of the proxy, not of the client. The IP allowlist of an API key therefore cannot tell clients apart there. Cloudflare decrypts the traffic, so it could read the mail that passes through.
+
 ---
 
 ## 8. Connect AI Agents & Bots

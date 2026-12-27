@@ -1,8 +1,12 @@
 # meyay-email-mcp
 
+[中文说明](README.zh-CN.md)
+
 A self-hosted **TypeScript Model Context Protocol (MCP) server** you run on your own machine or server (x64 or ARM64). It provides **secure, unified access** to your Microsoft 365, Hotmail/Outlook.com, Gmail and IMAP (e.g. Yahoo) mailboxes for AI agents and bots.
 
-Status: early development, not released yet.
+Status: early versions (0.x); settings may still change between them. The Web console is in Chinese, the CLI and most guides are in English.
+
+> **Keep it private.** By default the server listens on `127.0.0.1` only. It speaks plain HTTP and can read and send your mail, so never open its port to the internet. From other computers, use a private network such as Tailscale. If you need a public address, put a Cloudflare Tunnel with access control in front of it: [how to](docs/SETUP_GUIDE.md#if-you-need-a-public-address).
 
 ---
 
@@ -40,6 +44,22 @@ Status: early development, not released yet.
 
 ---
 
+## What has been tried with real mail servers
+
+Everything is covered by automated tests against stand-in servers. Beyond that:
+
+| Mailbox | State |
+| --- | --- |
+| Gmail (`gmail_oauth`), personal Outlook.com (`graph_delegated_oauth`) | Read, move, draft and send tried with real accounts |
+| Yahoo (`imap_password`) | Read, move, draft and send tried with a real account, before the first release |
+| Microsoft 365 work mailboxes (`graph_app_cert`) | Reading tried with real accounts, before the first release |
+| Stalwart 1.3 (`imap_password`, `imap_oauth`) | Read, move, draft and send tried on an own server |
+| Forward Email, 163, QQ, iCloud, Fastmail, AOL, Proton Bridge | Settings are prepared, not tried yet |
+
+Reports about other servers are welcome as issues. Leave out addresses, passwords and mail content.
+
+---
+
 ## Quick Start
 
 ```bash
@@ -73,14 +93,14 @@ docker compose exec meyay-email-mcp node dist/cli/admin.js password set
 docker compose exec meyay-email-mcp meyay-email-mcp account add hotmail --provider graph_delegated_oauth --email you@hotmail.com --client-id "..."
 docker compose exec meyay-email-mcp meyay-email-mcp account sign-in hotmail
 
-# 7. Create API keys in the console, or with the passwordless CLI API keys & permissions directly via passwordless CLI:
+# 7. Create API keys in the console, or with the CLI, which needs no password:
 docker compose exec meyay-email-mcp node dist/cli/admin.js key add triage-bot --preset triage-bot --accounts work,hotmail
 docker compose exec meyay-email-mcp node dist/cli/admin.js key list
 ```
 
 ### Without Docker (Windows, macOS, Linux)
 
-Needs Node.js 22.13 or newer. Install the npm package (available from the first release on):
+Needs Node.js 22.13 or newer. Install the npm package:
 
 ```bash
 npm install -g meyay-email-mcp
@@ -193,7 +213,7 @@ The GitHub workflow runs the same checks on Linux, macOS and Windows. It is star
 
 Never commit `.env`, `config/accounts.json`, `config/clients.json`, `certs/`, `data/`, `.pfx`, `.pem`, `.key`, or raw Bearer tokens. All real secrets are excluded in `.gitignore` and `.dockerignore`.
 
-Keep the server on `127.0.0.1` or a private network. To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
+Keep the server on `127.0.0.1` or a private network; see [If you need a public address](docs/SETUP_GUIDE.md#if-you-need-a-public-address). To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 
 ## License
 

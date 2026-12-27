@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-There is no release yet. Only the latest commit on `main` receives fixes.
+Only the latest release receives fixes.
 
 ## Reporting a vulnerability
 
