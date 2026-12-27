@@ -37,7 +37,7 @@ function resolveHome() {
     win32: process.env.LOCALAPPDATA || path.join(user, 'AppData', 'Local'),
     darwin: path.join(user, 'Library', 'Application Support'),
   }[process.platform] ?? (process.env.XDG_DATA_HOME || path.join(user, '.local', 'share'));
-  const home = path.join(parent, 'email-mcp-server');
+  const home = path.join(parent, 'meyay-email-mcp');
   // Without any deployment, for example on another computer, the scripts work in the current folder
   return fs.existsSync(home) ? home : process.cwd();
 }

@@ -74,15 +74,44 @@ test('the CLI reads .env in the working directory, and the real environment wins
   assert.throws(() => run({ ENV_FILE_PATH: './missing.env' }), /missing\.env/);
 });
 
+test('the npm package has one command for the server, the CLI and the sign-in scripts', (t) => {
+  // Clients see the version that the server itself reports
+  const { name, version } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.ok(fs.readFileSync('src/mcp/server.ts', 'utf8').includes(`name: '${name}',\n    version: '${version}',`));
+  // An installed copy, in which the build is next to the scripts
+  const installed = tempDir(t);
+  fs.cpSync('scripts', path.join(installed, 'scripts'), { recursive: true });
+  fs.symlinkSync(path.resolve('dist-test/src'), path.join(installed, 'dist'), 'junction');
+  const home = path.join(installed, 'home');
+  const run = (...args: string[]) => {
+    const command = path.join(installed, 'scripts/meyay-email-mcp.mjs');
+    const { status, stdout, stderr } = spawnSync(process.execPath, [command, ...args], {
+      cwd: installed, env: cleanEnv({ EMAIL_MCP_HOME: home }), encoding: 'utf8', timeout: 30_000,
+    });
+    return { status, output: stdout + stderr };
+  };
+  for (const args of [[], ['help']]) assert.match(run(...args).output, /Local Admin CLI/);
+  // Before init the server says what is missing and ends
+  assert.match(run('start').output, /server_start_failed.*init/);
+  assert.equal(run('init').status, 0);
+  assert.equal(run('key', 'list').status, 0);
+  assert.match(run('hotmail-oauth').output, /--email/);
+  assert.match(run('imap-password').output, /Usage: imap-password/);
+  assert.match(run('m365-account').output, /Usage: m365-account/);
+  assert.match(run('m365-account', 'enable', 'work', '1'.repeat(32), '2'.repeat(32)).output, /run 'cert work' first/);
+  assert.match(run('gmail-oauth').output, /Usage: gmail-oauth/);
+  assert.match(run('gmail-oauth', 'store').output, /--/);
+});
+
 test('without a deployment in the working directory, everything uses the folder of the user', (t) => {
   const user = tempDir(t);
   const elsewhere = tempDir(t);
   // Another project's settings
   fs.writeFileSync(path.join(elsewhere, '.env'), 'PORT=1\nDATABASE_URL=x\n');
   const home = path.join(user, {
-    win32: 'AppData/Local/email-mcp-server',
-    darwin: 'Library/Application Support/email-mcp-server',
-  }[process.platform as string] ?? '.local/share/email-mcp-server');
+    win32: 'AppData/Local/meyay-email-mcp',
+    darwin: 'Library/Application Support/meyay-email-mcp',
+  }[process.platform as string] ?? '.local/share/meyay-email-mcp');
   const env = cleanEnv({ HOME: user, USERPROFILE: user, LOCALAPPDATA: path.join(user, 'AppData', 'Local'), XDG_DATA_HOME: '' });
   const run = (file: string, args: string[] = [], extra: Record<string, string> = {}) => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [file, ...args], { cwd: elsewhere, env: { ...env, ...extra }, encoding: 'utf8' });
@@ -311,7 +340,7 @@ test('m365-account.mjs creates a certificate and enables the account', { skip: n
   const created = run('cert', 'work');
   assert.equal(created.status, 0, created.stderr);
   const certificate = new X509Certificate(created.stdout);
-  assert.equal(certificate.subject, 'CN=email-mcp-server-work');
+  assert.equal(certificate.subject, 'CN=meyay-email-mcp-work');
   assert.doesNotMatch(created.stdout, /PRIVATE/);
   assert.equal(run('cert', 'work').stdout, created.stdout);
   if (process.platform !== 'win32') {

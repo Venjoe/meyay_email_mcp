@@ -1,6 +1,6 @@
 # Detailed Setup & Operations Guide
 
-This guide walks through deploying `email-mcp-server` with Docker on a Linux server (x64 or ARM64). To run it with Node.js alone, also on Windows and macOS, see the [README](../README.md#without-docker-windows-macos-linux). This guide uses these example mailboxes; replace the aliases and addresses with your own and leave out the types you do not need:
+This guide walks through deploying `meyay-email-mcp` with Docker on a Linux server (x64 or ARM64). To run it with Node.js alone, also on Windows and macOS, see the [README](../README.md#without-docker-windows-macos-linux). This guide uses these example mailboxes; replace the aliases and addresses with your own and leave out the types you do not need:
 
 | Alias | Email | Provider Mode |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
 
 ## 3. Generate the Master Encryption Key
 
-`email-mcp-server` encrypts Hotmail's rotating OAuth2 refresh token using **AES-256-GCM** inside `./data/credentials.enc`.
+`meyay-email-mcp` encrypts Hotmail's rotating OAuth2 refresh token using **AES-256-GCM** inside `./data/credentials.enc`.
 
 ```bash
 node scripts/generate-master-key.mjs
@@ -99,7 +99,7 @@ Personal Microsoft accounts (MSA) do not support App-Only authentication, so Hot
 
 ### 5.1 Create a Personal-Account Entra App Registration
 1. Open the Microsoft Entra / Azure Portal → **App registrations** → **New registration**.
-2. Name: `email-mcp-server-hotmail`.
+2. Name: `meyay-email-mcp-hotmail`.
 3. Supported account types: **Personal Microsoft accounts only** (or Accounts in any organizational directory and personal Microsoft accounts).
 4. Under **Authentication**:
    - Enable **Allow public client flows** = **Yes** (required for Device Code flow).
@@ -139,13 +139,13 @@ Follow [`scripts/setup-imap-notes.md`](../scripts/setup-imap-notes.md) to create
 
 **Never share one token across all agents/bots.** The recommended way to create, edit, rotate, enable/disable, and delete API keys is the built-in SQLite-backed **Admin System** (changes take effect immediately without restarting):
 
-- **Web Console**: open `http://<BIND_IP>:<PORT>/admin` (there is no default password; create one first with `docker compose exec email-mcp-server node dist/cli/admin.js password set`).
+- **Web Console**: open `http://<BIND_IP>:<PORT>/admin` (there is no default password; create one first with `docker compose exec meyay-email-mcp node dist/cli/admin.js password set`).
 - **Local CLI (no password required)**:
   ```bash
   # On host:
   npm run admin -- key add triage-bot --preset triage-bot --accounts work,hotmail
   # Or inside Docker:
-  docker compose exec email-mcp-server node dist/cli/admin.js key add triage-bot --preset triage-bot --accounts work,hotmail
+  docker compose exec meyay-email-mcp node dist/cli/admin.js key add triage-bot --preset triage-bot --accounts work,hotmail
   ```
 
 See **[`docs/ADMIN_GUIDE.md`](ADMIN_GUIDE.md)** for full Web UI & CLI instructions (including password resets, expiry, IP allowlists, rate limits, and Bind IP/Port changes).
@@ -176,7 +176,7 @@ PORT=3840
 Start the server:
 ```bash
 docker compose up -d --build
-docker compose logs -f email-mcp-server
+docker compose logs -f meyay-email-mcp
 ```
 
 Verify health:
@@ -279,7 +279,7 @@ You should only see the tools allowed for `triage-bot` (no `create_draft`, no `s
 ### Rotating a compromised client token
 Rotate it live; the old token stops working immediately and no restart is needed:
 ```bash
-docker compose exec email-mcp-server node dist/cli/admin.js key rotate <clientId>
+docker compose exec meyay-email-mcp node dist/cli/admin.js key rotate <clientId>
 ```
 Or click **Rotate (轮换)** in the Web console. Editing `config/clients.json` does **not** revoke or replace existing keys.
 

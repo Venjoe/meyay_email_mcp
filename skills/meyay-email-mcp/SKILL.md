@@ -1,11 +1,11 @@
 ---
-name: email-mcp-server
+name: meyay-email-mcp
 description: Safely read, search, analyze for spam/phishing/spoofing, organize (Inbox/Junk/Trash/Archive), manage allowlist/blocklist rules, create drafts, and send human-approved drafts across the user's Microsoft 365, Hotmail/Outlook.com, Gmail and Yahoo/IMAP accounts via the self-hosted Email MCP Server.
 ---
 
 # Email MCP Server Skill
 
-Use this skill whenever operating a mailbox through the self-hosted **email-mcp-server** MCP endpoint:
+Use this skill whenever operating a mailbox through the self-hosted **meyay-email-mcp** MCP endpoint:
 
 - Call `list_accounts()` for the configured aliases and addresses.
 - The examples below use `work` (Microsoft 365) and `hotmail` (personal). Replace them with real aliases.

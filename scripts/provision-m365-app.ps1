@@ -29,7 +29,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $graph = 'https://graph.microsoft.com/v1.0'
-$name = "email-mcp-server-$Alias"
+$name = "meyay-email-mcp-$Alias"
 
 function Invoke-WithRetry([scriptblock]$Action, [int]$Tries = 10) {
     for ($i = 1; ; $i++) {

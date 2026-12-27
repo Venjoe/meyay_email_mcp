@@ -30,7 +30,7 @@ function createPair(alias, keyPath, crtPath) {
   const result = spawnSync(
     'openssl',
     ['req', '-x509', '-newkey', 'rsa:3072', '-sha256', '-nodes', '-days', process.env.CERT_DAYS || '730',
-      '-subj', `/CN=email-mcp-server-${alias}`, '-keyout', path.resolve(keyPath), '-out', path.resolve(crtPath)],
+      '-subj', `/CN=meyay-email-mcp-${alias}`, '-keyout', path.resolve(keyPath), '-out', path.resolve(crtPath)],
     // Windows looks for programs in the working directory first, where others may be able to write
     { encoding: 'utf8', cwd: process.platform === 'win32' ? os.homedir() : undefined }
   );

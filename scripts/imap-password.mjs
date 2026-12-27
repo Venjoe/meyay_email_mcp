@@ -4,7 +4,7 @@
  * password is typed or pasted without being shown, and saved only after signing in to both the
  * IMAP and the SMTP server worked. Run it inside the container, with a terminal:
  *
- *   docker compose exec email-mcp-server node scripts/imap-password.mjs --account yahoo
+ *   docker compose exec meyay-email-mcp node scripts/imap-password.mjs --account yahoo
  *
  * or, without Docker, `node scripts/imap-password.mjs --account yahoo` next to .env.
  */

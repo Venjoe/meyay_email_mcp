@@ -5,7 +5,7 @@
  * pipe; nothing secret is displayed or written to disk on the way:
  *
  *   node scripts/gmail-oauth.mjs login --client <client_secret.json> --email <address> \
- *     | ssh <server> 'cd <deployment> && docker compose exec -T email-mcp-server \
+ *     | ssh <server> 'cd <deployment> && docker compose exec -T meyay-email-mcp \
  *         node scripts/gmail-oauth.mjs store --credential-key gmail --email <address>'
  *
  * `store` needs CREDENTIALS_MASTER_KEY, which the container already has. Without Docker it is read

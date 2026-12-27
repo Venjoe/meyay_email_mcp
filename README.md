@@ -1,4 +1,4 @@
-# meyay_email_mcp
+# meyay-email-mcp
 
 A self-hosted **TypeScript Model Context Protocol (MCP) server** you run on your own machine or server (x64 or ARM64). It provides **secure, unified access** to your Microsoft 365, Hotmail/Outlook.com, Gmail and IMAP (e.g. Yahoo) mailboxes for AI agents and bots.
 
@@ -70,40 +70,45 @@ docker compose up -d --build
 curl http://127.0.0.1:3840/health
 
 # 5. Create the Web Admin password, then open http://127.0.0.1:3840/admin
-docker compose exec email-mcp-server node dist/cli/admin.js password set
+docker compose exec meyay-email-mcp node dist/cli/admin.js password set
 #
 #    Or manage API keys & permissions directly via passwordless CLI:
-docker compose exec email-mcp-server node dist/cli/admin.js key add triage-bot --preset triage-bot --accounts work,hotmail
-docker compose exec email-mcp-server node dist/cli/admin.js key list
+docker compose exec meyay-email-mcp node dist/cli/admin.js key add triage-bot --preset triage-bot --accounts work,hotmail
+docker compose exec meyay-email-mcp node dist/cli/admin.js key list
 
 # 6. Authorize Hotmail (device code flow, stores encrypted refresh token)
-docker compose exec -e HOTMAIL_CLIENT_ID="..." email-mcp-server node scripts/hotmail-oauth.mjs --email you@hotmail.com
+docker compose exec -e HOTMAIL_CLIENT_ID="..." meyay-email-mcp node scripts/hotmail-oauth.mjs --email you@hotmail.com
 ```
 
 ### Without Docker (Windows, macOS, Linux)
 
-Needs Node.js 22.13 or newer. These commands work in PowerShell too; if it refuses to run `npm` because scripts are disabled, type `npm.cmd` instead:
+Needs Node.js 22.13 or newer. Install the npm package (available from the first release on):
 
 ```bash
-npm ci
-npm run build
-npm run admin -- init
+npm install -g meyay-email-mcp
+meyay-email-mcp init
 ```
+
+These commands work in PowerShell too; if it says that running scripts is disabled, type `npm.cmd` and `meyay-email-mcp.cmd` instead.
 
 `init` creates the server's folder with a new master key in `.env` and an empty `config/accounts.json`, and prints where it is:
 
 | System | Folder |
 | --- | --- |
-| Windows | `%LOCALAPPDATA%\email-mcp-server` |
-| macOS | `~/Library/Application Support/email-mcp-server` |
-| Linux | `~/.local/share/email-mcp-server` (or under `$XDG_DATA_HOME`) |
+| Windows | `%LOCALAPPDATA%\meyay-email-mcp` |
+| macOS | `~/Library/Application Support/meyay-email-mcp` |
+| Linux | `~/.local/share/meyay-email-mcp` (or under `$XDG_DATA_HOME`) |
 
 Add your accounts to that `config/accounts.json`, using [`config/accounts.example.json`](config/accounts.example.json) as a guide. Then:
 
 ```bash
-npm run admin -- password set
-npm start
+meyay-email-mcp password set
+meyay-email-mcp start
 ```
+
+`meyay-email-mcp help` lists all commands. Where the guides call a sign-in script, such as `node scripts/hotmail-oauth.mjs`, the package has a command of the same name: `meyay-email-mcp hotmail-oauth`.
+
+To run from the source folder instead, use `npm ci` and `npm run build` once, then `npm run admin -- <command>` for the CLI, `npm start` for the server, and `node scripts/<name>.mjs` for the sign-in scripts.
 
 The server, the CLI and the scripts find this folder from anywhere. If the current folder already holds a deployment (`config/accounts.json`, `data/email-mcp.db`, or a `.env` of this server), they use that one instead. To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
 
@@ -149,7 +154,7 @@ For full step-by-step instructions (including Entra ID app certificates, Exchang
 - **[`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)** — Detailed deployment, authentication, security hardening, and operations guide.
 - **[`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)** — Detailed Web UI (`/admin`) & passwordless CLI guide for API keys, permissions, password changes, Bind IP/Port, and audit logs.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Architecture decisions, Graph unification, encryption, SHA-256 draft verification, and threat model.
-- **[`skills/email-mcp-server/SKILL.md`](skills/email-mcp-server/SKILL.md)** — Drop-in Agent Skill (`SKILL.md`) for OpenCode, Claude Code, Codex, and other skill-compatible agents.
+- **[`skills/meyay-email-mcp/SKILL.md`](skills/meyay-email-mcp/SKILL.md)** — Drop-in Agent Skill (`SKILL.md`) for OpenCode, Claude Code, Codex, and other skill-compatible agents.
 - **[`prompts/agent-system-prompts.md`](prompts/agent-system-prompts.md)** — Ready-to-copy system prompts for specialized bots (Triage Bot, Daily Assistant, Approved Draft Sender, Security Auditor, Policy Admin).
 - **[`scripts/setup-gmail-notes.md`](scripts/setup-gmail-notes.md)** — Gmail: Google Cloud client, sign-in, and differences from Outlook.
 - **[`scripts/setup-imap-notes.md`](scripts/setup-imap-notes.md)** — Yahoo and other IMAP mailboxes: app password, account entry, and differences from Outlook.

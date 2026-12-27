@@ -1,7 +1,17 @@
 {
-  "name": "email-mcp-server",
+  "name": "meyay-email-mcp",
   "version": "0.1.0",
   "description": "Self-hosted multi-mailbox email MCP server (Microsoft Graph, Gmail, IMAP/SMTP) with RBAC, allowlist/blocklist, deterministic spam/phishing analysis, audit rollback, and strict draft-then-send separation.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "email",
+    "outlook",
+    "microsoft-graph",
+    "gmail",
+    "imap",
+    "self-hosted"
+  ],
   "license": "MIT",
   "author": "Venjoe",
   "homepage": "https://github.com/Venjoe/meyay_email_mcp#readme",
@@ -12,8 +22,20 @@
   "bugs": "https://github.com/Venjoe/meyay_email_mcp/issues",
   "type": "module",
   "bin": {
-    "email-mcp-admin": "dist/cli/admin.js"
+    "meyay-email-mcp": "scripts/meyay-email-mcp.mjs"
   },
+  "files": [
+    "dist",
+    "!dist/**/*.map",
+    "scripts",
+    "!scripts/dev.mjs",
+    "config/*.example.json",
+    "docs",
+    "prompts",
+    "skills",
+    ".env.example",
+    "SECURITY.md"
+  ],
   "engines": {
     "node": ">=22.13.0"
   },
@@ -28,7 +50,9 @@
     "check": "npm run typecheck && npm test",
     "generate:key": "node scripts/generate-master-key.mjs",
     "generate:token": "node scripts/generate-token.mjs",
-    "hotmail:oauth": "node scripts/hotmail-oauth.mjs"
+    "hotmail:oauth": "node scripts/hotmail-oauth.mjs",
+    "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && npm run build",
+    "prepublishOnly": "npm run check"
   },
   "dependencies": {
     "@azure/msal-node": "^7.2.5",

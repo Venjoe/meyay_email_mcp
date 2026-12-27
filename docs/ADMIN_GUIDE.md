@@ -1,6 +1,6 @@
 # API Key 与权限管理系统使用说明（Web + CLI）
 
-`email-mcp-server` 内置了一套基于 SQLite 的 **API Key、权限、审计与网络绑定管理系统**，同时提供：
+`meyay-email-mcp` 内置了一套基于 SQLite 的 **API Key、权限、审计与网络绑定管理系统**，同时提供：
 
 - **Web 管理控制台**（`http://<Bind-IP>:<Port>/admin`）：需要用户名密码登录（**没有默认密码**，先用本地 CLI 创建）。
 - **本地 CLI 管理工具**（`npm run admin -- ...`）：**无需密码**，适合 SSH 登录服务器、自动化脚本、忘记 Web 密码时应急重置。
@@ -37,7 +37,7 @@
 
 1. 启动服务后，在服务器本机创建管理员密码（至少 8 位）：
    ```bash
-   docker compose exec email-mcp-server node dist/cli/admin.js password set
+   docker compose exec meyay-email-mcp node dist/cli/admin.js password set
    ```
 2. 访问控制台，用户名为 `admin`：
    ```text
@@ -87,7 +87,7 @@
     ```
   - **裸机 / systemd 部署**：重启服务即可直接生效：
     ```bash
-    systemctl restart email-mcp-server
+    systemctl restart meyay-email-mcp
     ```
 
 ### 5. 查看审计日志
@@ -103,7 +103,7 @@ CLI 直接操作本地 SQLite 数据库（默认 `./data/email-mcp.db`），**�
 ### Docker 环境中运行 CLI
 
 ```bash
-docker compose exec email-mcp-server node dist/cli/admin.js help
+docker compose exec meyay-email-mcp node dist/cli/admin.js help
 ```
 
 ### 裸机 / 开发环境中运行 CLI
@@ -112,7 +112,7 @@ docker compose exec email-mcp-server node dist/cli/admin.js help
 npm run admin -- help
 ```
 
-*(以下示例均使用 `npm run admin --` 写法；Docker 内替换为 `docker compose exec email-mcp-server node dist/cli/admin.js`)*
+*(以下示例均使用 `npm run admin --` 写法；用 npm 安装时替换为 `meyay-email-mcp`，Docker 内替换为 `docker compose exec meyay-email-mcp node dist/cli/admin.js`)*
 
 ### 1. API Key 管理命令
 
@@ -239,9 +239,9 @@ npm run admin -- audit list --account admin --limit 30
 - **Web 登录提示锁定 (`429`)**：同一 IP 连续输错 5 次密码会锁定 5 分钟，等待即可自动解除。
 - **修改 Bind IP / Port 后端口没变**：Docker Compose 部署需要 `docker compose up -d --force-recreate` 才会重建端口映射；确认已取消 `docker-compose.yml` 中 `.env` 挂载和 `ENV_FILE_PATH` 的注释，或手动更新 `.env`。
 - **不想暴露 Web 控制台，只想用 CLI**：在 `.env` 设置 `ADMIN_UI_ENABLED=false` 并重启。
-- **邮件工具返回 `GMAIL_API_ERROR`**：用 `docker compose logs email-mcp-server | grep gmail_request_failed` 查看原因，其余规则与下面的 Graph 相同。Gmail 的授权与配置见 `scripts/setup-gmail-notes.md`。
-- **邮件工具返回 `IMAP_ERROR`、`SMTP_ERROR` 或 `MAIL_AUTH_FAILED`**：用 `docker compose logs email-mcp-server | grep -E 'imap_request_failed|smtp_send_failed'` 查看原因（日志只含错误码）。密码录入与配置见 `scripts/setup-imap-notes.md`。
+- **邮件工具返回 `GMAIL_API_ERROR`**：用 `docker compose logs meyay-email-mcp | grep gmail_request_failed` 查看原因，其余规则与下面的 Graph 相同。Gmail 的授权与配置见 `scripts/setup-gmail-notes.md`。
+- **邮件工具返回 `IMAP_ERROR`、`SMTP_ERROR` 或 `MAIL_AUTH_FAILED`**：用 `docker compose logs meyay-email-mcp | grep -E 'imap_request_failed|smtp_send_failed'` 查看原因（日志只含错误码）。密码录入与配置见 `scripts/setup-imap-notes.md`。
 - **发送返回 `SEND_RESULT_UNKNOWN`**：邮件可能已经发出。先查看“已发送”文件夹，不要直接重发；在修改草稿或重启服务器之前，再次发送相同内容会被拒绝（`SEND_BLOCKED`），且不计入每日限额。
 - **日志出现 `files_readable_by_others`**：同一台电脑的其他用户可以读取列出的文件，其中有邮箱凭据的密钥。Linux/macOS 执行 `chmod 600 .env`、`chmod 700 data certs`；Windows 建议把文件夹移到自己的用户目录下。
 - **邮件工具返回 `MESSAGE_NOT_FOUND`**：邮件已不存在，或在移动、编辑后换了 ID。重新列出邮件，使用新的 ID。
-- **邮件工具返回 `GRAPH_API_ERROR`**：用 `docker compose logs email-mcp-server | grep graph_request_failed` 查看状态码、Graph 错误码和 `requestId`（日志不含邮箱地址、邮件 ID、搜索词或正文）。读取请求遇到网络错误或 `429/500/502/503/504` 时最多尝试 3 次；`Retry-After` 超过 5 秒则直接返回错误。写操作和发送从不自动重试，以免重复执行。每个邮箱最多同时发出 4 个请求（微软的上限），其余排队；若仍见 `ApplicationThrottled`，检查是否有其他程序共用同一个应用。
+- **邮件工具返回 `GRAPH_API_ERROR`**：用 `docker compose logs meyay-email-mcp | grep graph_request_failed` 查看状态码、Graph 错误码和 `requestId`（日志不含邮箱地址、邮件 ID、搜索词或正文）。读取请求遇到网络错误或 `429/500/502/503/504` 时最多尝试 3 次；`Retry-After` 超过 5 秒则直接返回错误。写操作和发送从不自动重试，以免重复执行。每个邮箱最多同时发出 4 个请求（微软的上限），其余排队；若仍见 `ApplicationThrottled`，检查是否有其他程序共用同一个应用。

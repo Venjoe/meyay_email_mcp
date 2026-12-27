@@ -25,13 +25,13 @@ Google does not offer device codes for Gmail, so sign in on a computer with a br
 
 ```bash
 node scripts/gmail-oauth.mjs login --client ~/Downloads/client_secret_XXXX.json --email you@gmail.com \
-  | ssh <server> 'cd <deployment> && docker compose exec -T email-mcp-server node scripts/gmail-oauth.mjs store --credential-key gmail --email you@gmail.com'
+  | ssh <server> 'cd <deployment> && docker compose exec -T meyay-email-mcp node scripts/gmail-oauth.mjs store --credential-key gmail --email you@gmail.com'
 ```
 
 Nothing is saved if you sign in with a different account or do not grant the Gmail permission. Then restart the server:
 
 ```bash
-docker compose restart email-mcp-server
+docker compose restart meyay-email-mcp
 ```
 
 Finally, delete the downloaded JSON file or move it to your password manager.
@@ -54,4 +54,4 @@ Finally, delete the downloaded JSON file or move it to your password manager.
 - **`OAUTH_REFRESH_FAILED`**: the authorization was revoked or expired, for example after a password change. Repeat step 3.
 - **`CREDENTIAL_ACCOUNT_MISMATCH`**: the stored sign-in belongs to a different address than the one in `accounts.json`.
 - **`client_user_mismatch` in the browser**: you are signed in with a different Google account than the one that created the project.
-- **`GMAIL_API_ERROR`**: see `docker compose logs email-mcp-server | grep gmail_request_failed`. A message about the API being disabled means step 1.4 is missing.
+- **`GMAIL_API_ERROR`**: see `docker compose logs meyay-email-mcp | grep gmail_request_failed`. A message about the API being disabled means step 1.4 is missing.

@@ -12,7 +12,7 @@ AI Agents / Bots (Tailscale / Private LAN)
             │
             ▼ HTTPS / Tailscale (Streamable HTTP POST /mcp)
 ┌──────────────────────────────────────────────────────────┐
-│  email-mcp-server (Node.js 24, TypeScript, Docker)       │
+│  meyay-email-mcp (Node.js 24, TypeScript, Docker)        │
 │                                                          │
 │  1. Express HTTP Layer (/health, /mcp stateless)         │
 │  2. RbacAuthenticator (SHA-256 token compare, scopes)    │

@@ -329,7 +329,7 @@ export function renderAdminUiHtml(): string {
 docker compose up -d --force-recreate
 
 裸机 / systemd 部署：直接重启进程即可读取 SQLite 中的新 bind_ip 与 port：
-systemctl restart email-mcp-server</pre>
+systemctl restart meyay-email-mcp</pre>
       </div>
     </div>
 
@@ -369,6 +369,7 @@ systemctl restart email-mcp-server</pre>
         <li><strong>security-auditor</strong>：只读 + 安全分析 + 审计查看。</li>
       </ul>
       <h3>2. CLI 管理命令（无需密码）</h3>
+      <p>用 npm 安装时，把 <code>npm run admin --</code> 换成 <code>meyay-email-mcp</code>。</p>
       <pre>npm run admin -- key list
 npm run admin -- key add my-bot --preset triage-bot --accounts work,hotmail --rate-limit 60
 npm run admin -- key update my-bot --add-scope mail:trash --expires-at 2027-12-31T00:00:00Z

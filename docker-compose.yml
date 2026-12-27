@@ -1,10 +1,10 @@
 services:
-  email-mcp-server:
+  meyay-email-mcp:
     build:
       context: .
       dockerfile: Dockerfile
-    image: email-mcp-server:latest
-    container_name: email-mcp-server
+    image: meyay-email-mcp:latest
+    container_name: meyay-email-mcp
     restart: unless-stopped
     # Must own the bind-mounted ./data, ./config, and ./certs on the host (see `id -u` / `id -g`)
     user: "${APP_UID:-1000}:${APP_GID:-1000}"

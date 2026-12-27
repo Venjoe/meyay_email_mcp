@@ -44,7 +44,7 @@ async function runTool(fn: () => Promise<unknown>) {
  */
 export function createEmailMcpServer(mailService: MailService, principal: ClientPrincipal): McpServer {
   const server = new McpServer({
-    name: 'email-mcp-server',
+    name: 'meyay-email-mcp',
     version: '0.1.0',
   });
 

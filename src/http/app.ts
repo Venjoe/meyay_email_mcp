@@ -55,7 +55,7 @@ export function createHttpApp(options: HttpAppOptions) {
     const readiness = options.readinessCheck();
     res.status(readiness.ok ? 200 : 503).json({
       status: readiness.ok ? 'ok' : 'degraded',
-      service: 'email-mcp-server',
+      service: 'meyay-email-mcp',
       accounts: readiness.accounts,
       timestamp: new Date().toISOString(),
     });

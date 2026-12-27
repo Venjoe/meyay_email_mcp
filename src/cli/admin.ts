@@ -68,11 +68,17 @@ function printHelp(): void {
 Email MCP Server — Local Admin CLI (no password required)
 
 Usage:
-  npm run admin -- <command> [subcommand] [options]
-  node dist/cli/admin.js <command> [subcommand] [options]
+  meyay-email-mcp <command> [subcommand] [options]         npm package
+  npm run admin -- <command> [subcommand] [options]        source folder
+  node dist/cli/admin.js <command> [subcommand] [options]  Docker container
 
 Setup:
   init             Create the settings folder with a new master key; existing files are kept
+
+Commands of the npm package only (elsewhere: npm start, and node scripts/<name>.mjs):
+  start            Run the server
+  gmail-oauth login|store, hotmail-oauth, imap-password, m365-account cert|enable
+                   Store the sign-in of a mailbox; see scripts/setup-*.md
 
 The folder is the current one if it holds a deployment, else the user's folder for application
 data. \`init\` prints it.
@@ -272,7 +278,7 @@ async function main() {
           return;
         }
         if (keys.length === 0) {
-          console.log('No API keys found. Create one with: npm run admin -- key add <clientId> --preset triage-bot');
+          console.log('No API keys found. Create one with: key add <clientId> --preset triage-bot');
           return;
         }
         for (const k of keys) {

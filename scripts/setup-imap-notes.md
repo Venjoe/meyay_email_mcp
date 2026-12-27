@@ -6,7 +6,7 @@ An app password gives full access to the mailbox, including permanent deletion. 
 
 ## 1. Create an app password
 
-For Yahoo, open <https://login.yahoo.com/account/security>, choose the option to create an app password, and name it `email-mcp-server`. Use a separate one for this server, so that you can revoke it on its own.
+For Yahoo, open <https://login.yahoo.com/account/security>, choose the option to create an app password, and name it `meyay-email-mcp`. Use a separate one for this server, so that you can revoke it on its own.
 
 ## 2. Add the account
 
@@ -31,7 +31,7 @@ To turn the protection on, open the source of a few received messages from diffe
 In a terminal on the server, in the deployment folder:
 
 ```bash
-docker compose exec email-mcp-server node scripts/imap-password.mjs --account yahoo
+docker compose exec meyay-email-mcp node scripts/imap-password.mjs --account yahoo
 ```
 
 Paste the password when asked. It is not shown. The script signs in to both servers and saves the password, encrypted, only if that works.
@@ -41,7 +41,7 @@ Paste the password when asked. It is not shown. The script signs in to both serv
 Set `"enabled": true` and restart:
 
 ```bash
-docker compose restart email-mcp-server
+docker compose restart meyay-email-mcp
 ```
 
 API keys with an explicit account list also need the new alias. See `docs/ADMIN_GUIDE.md`.
@@ -68,4 +68,4 @@ API keys with an explicit account list also need the new alias. See `docs/ADMIN_
 - **`DRAFT_REPLACED`**: this is an old version of an edited draft that could not be moved to the trash. Send the new version and delete this one.
 - **`SMTP_ERROR`**: the message was refused and not sent. The status code is in the message.
 - **`rejectedRecipients` in the result**: the message went out, but not to these addresses.
-- **`IMAP_ERROR`**: see `docker compose logs email-mcp-server | grep -E 'imap_request_failed|smtp_send_failed'`.
+- **`IMAP_ERROR`**: see `docker compose logs meyay-email-mcp | grep -E 'imap_request_failed|smtp_send_failed'`.

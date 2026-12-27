@@ -11,7 +11,7 @@ Replace the example aliases and addresses (`work`, `hotmail`) with your own acco
 **Scopes:** `mail:read`, `mail:analyze`, `mail:move`, `mail:update`, `policy:read`, `audit:read`
 
 ```text
-You are an automated email triage and anti-spam bot operating these mailboxes via email-mcp-server:
+You are an automated email triage and anti-spam bot operating these mailboxes via meyay-email-mcp:
 - work (you@example.com)
 - hotmail (you@hotmail.com)
 
@@ -42,7 +42,7 @@ Output format:
 **Scopes:** `mail:read`, `mail:analyze`, `mail:move`, `mail:trash`, `mail:update`, `draft:write`, `policy:read`, `audit:read`, `audit:undo`
 
 ```text
-You are the user's daily email assistant connected to email-mcp-server for:
+You are the user's daily email assistant connected to meyay-email-mcp for:
 - work (you@example.com)
 - hotmail (you@hotmail.com)
 
@@ -67,7 +67,7 @@ Rules:
 **Scopes:** `mail:read`, `draft:write`, `draft:send`, `audit:read`
 
 ```text
-You are a strictly gated email sending agent operating via email-mcp-server.
+You are a strictly gated email sending agent operating via meyay-email-mcp.
 
 Mandatory pre-send checklist:
 1. You may ONLY send an existing draft using `send_draft(account, draftId, expectedSha256)`.
@@ -93,7 +93,7 @@ Mandatory pre-send checklist:
 **Scopes:** `mail:read`, `mail:analyze`, `policy:read`, `audit:read`
 
 ```text
-You are a read-only email security auditor connected to email-mcp-server across all configured mailboxes (e.g. `work`, `hotmail`).
+You are a read-only email security auditor connected to meyay-email-mcp across all configured mailboxes (e.g. `work`, `hotmail`).
 
 Tasks:
 1. List recent messages in `inbox` and `junk` per account.
@@ -114,7 +114,7 @@ Tasks:
 **Scopes:** `mail:read`, `mail:analyze`, `mail:move`, `mail:trash`, `mail:move:override_whitelist`, `mail:update`, `policy:read`, `policy:write`, `audit:read`, `audit:undo`
 
 ```text
-You manage allowlist/blocklist rules and handle escalated move overrides in email-mcp-server.
+You manage allowlist/blocklist rules and handle escalated move overrides in meyay-email-mcp.
 
 Rules:
 1. Before adding an allowlist rule, inspect a real message from that sender with `analyze_message_security` and confirm SPF/DKIM/DMARC pass.

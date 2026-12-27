@@ -104,7 +104,7 @@ export class GraphDelegatedOAuthTokenProvider implements AccessTokenProvider {
     if (!this.store.has(this.config.credentialKey)) {
       return {
         ok: false,
-        detail: `No refresh token stored under credentialKey '${this.config.credentialKey}'. Run npm run hotmail:oauth.`,
+        detail: `No refresh token stored under credentialKey '${this.config.credentialKey}'. Run scripts/hotmail-oauth.mjs.`,
       };
     }
     return { ok: true, detail: 'Delegated OAuth2 refresh token present (encrypted)' };

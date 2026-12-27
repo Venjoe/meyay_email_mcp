@@ -38,7 +38,7 @@ Use this checklist for each Office 365 mailbox tenant (the examples use the alia
      -keyout certs/work.key.pem \
      -out certs/work.crt.pem \
      -days 730 \
-     -subj "/CN=email-mcp-server-work"
+     -subj "/CN=meyay-email-mcp-work"
    chmod 600 certs/work.key.pem
    openssl x509 -in certs/work.crt.pem -noout -fingerprint -sha1
    ```
@@ -60,7 +60,7 @@ Use this checklist for each Office 365 mailbox tenant (the examples use the alia
        -AppId "<app-client-id>" `
        -PolicyScopeGroupId "<single-mailbox-security-group>" `
        -AccessRight RestrictAccess `
-       -Description "Restrict email-mcp-server to one mailbox only"
+       -Description "Restrict meyay-email-mcp to one mailbox only"
      Test-ApplicationAccessPolicy -AppId "<app-client-id>" -Identity "you@example.com"
      ```
    - Optional defense-in-depth: also configure Exchange Application RBAC (`Application Mail.ReadWrite`, `Application Mail.Send`) scoped to the mailbox custom attribute.
