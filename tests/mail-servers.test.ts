@@ -130,6 +130,7 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
     }
   });
   let isRefusing = false;
+  let awaitsToken = false;
   const smtpPort = await listen(t, security === 'tls', '220 ready', (line, reply, isSecure) => {
     smtp.push(`${isSecure ? 'tls' : 'plain'} ${line}`);
     if (isRefusing) {
@@ -145,8 +146,15 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
       reply('220 go');
       return true;
     }
-    if (/^AUTH XOAUTH2 /i.test(line)) {
-      if (isAccepted(line.split(' ')[2])) return reply('235 ok');
+    if (line === 'AUTH XOAUTH2') {
+      awaitsToken = true;
+      return reply('334 ');
+    }
+    if (awaitsToken || /^AUTH XOAUTH2 /i.test(line)) {
+      if (line.startsWith('AUTH') && line.length > 510) return reply('500 5.5.6 too long');
+      const given = awaitsToken ? line : line.split(' ')[2];
+      awaitsToken = false;
+      if (isAccepted(given)) return reply('235 ok');
       isRefusing = true;
       return reply(`334 ${Buffer.from('{"status":"401"}').toString('base64')}`);
     }
@@ -241,6 +249,12 @@ test('signs in with an access token, and with a new one if it is refused', async
   assert.equal(smtp.filter((line) => line.includes('AUTH XOAUTH2')).length, 3);
 
   assert.doesNotMatch(smtp.join('\n'), /PLAIN/);
+
+  // A long one does not fit into the command
+  const long = 'x'.repeat(900);
+  const other = await mailServers(t, { tokens: [long] });
+  await other.session({}, '', tokens([long])).verifySending();
+  await assert.rejects(other.session({}, '', tokens(['y'.repeat(900)])).verifySending(), hasCode('MAIL_AUTH_FAILED'));
 
   // One that stays refused is not tried again and again
   const refused = session({}, '', tokens(['bad']));

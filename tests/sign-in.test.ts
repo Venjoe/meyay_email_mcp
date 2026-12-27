@@ -8,6 +8,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createCertificate, thumbprint } from '../src/auth/certificate.js';
 import { EncryptedCredentialStore } from '../src/auth/crypto-store.js';
+import { describeRefusal } from '../src/auth/oauth-sign-in.js';
 import { GraphAppCertTokenProvider } from '../src/auth/graph-auth.js';
 import { AccountStore } from '../src/db/account-store.js';
 import { AdminStore } from '../src/db/admin-store.js';
@@ -481,8 +482,13 @@ test('IMAP with OAuth: a code or a page, and only what both mail servers accept 
 
   // A server that looks only at the token needs to know who signed in
   mailServers.checksAddress = false;
-  for (const [email, expected] of [[undefined, 'WRONG_MAILBOX'], ['other@x.test', 'WRONG_MAILBOX'], ['Me@x.test', undefined]]) {
-    idToken = email && `h.${Buffer.from(JSON.stringify({ email })).toString('base64url')}.s`;
+  for (const [claims, expected] of [
+    [undefined, 'WRONG_MAILBOX'],
+    [{ email: 'other@x.test', preferred_username: 'me@x.test' }, 'WRONG_MAILBOX'],
+    [{ email: 'me@x.test', email_verified: false }, 'WRONG_MAILBOX'],
+    [{ email: 'Me@x.test' }, undefined],
+  ] as const) {
+    idToken = claims && `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
     const { id } = (await start('hush')).body;
     assert.equal((await settled(() => call('GET', `/accounts/own/sign-in/${id}`))).code, expected);
   }
@@ -490,6 +496,8 @@ test('IMAP with OAuth: a code or a page, and only what both mail servers accept 
   refusal = { error: 'invalid_request', error_description: 'client_secret=hush is wrong' };
   const echoed = await start();
   assert.match(echoed.body.message, /client_secret=… is wrong/);
+
+  assert.equal(describeRefusal({ error: 'e', error_description: 'client_secret=a%7Eb+c' }, 400, { client_secret: 'a~b c' }), 'e client_secret=…');
 
   // The stored sign-in is used for these servers only
   const token = () => new ImapOAuthTokenProvider(accounts.get('own') as never, signInServers(accounts.get('own') as never), credentials).getAccessToken();
@@ -508,7 +516,7 @@ test('IMAP with OAuth: a code or a page, and only what both mail servers accept 
   assert.deepEqual((await credentials.get('own'))!.refusedBy, ['imap']);
   const [url, form] = sent.at(-1)!;
   assert.equal(url, 'https://id.x.test/token');
-  assert.deepEqual(Object.fromEntries(form), { client_id: 'my_app', client_secret: 'hush', grant_type: 'refresh_token', refresh_token: 'rt', scope: 'mail offline_access' });
+  assert.deepEqual(Object.fromEntries(form), { client_id: 'my_app', client_secret: 'hush', grant_type: 'refresh_token', refresh_token: 'rt' });
   accounts.update('own', { tokenUrl: 'https://evil.test/token' });
   const count = sent.length;
   await assert.rejects(token(), { code: 'MISSING_REFRESH_TOKEN' });

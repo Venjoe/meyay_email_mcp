@@ -61,7 +61,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
   const allFolders = [...FOLDERS, ...extraFolders];
   t.mock.method(console, 'error', () => {});
   const folders = new Map(allFolders.map(([path]) => [path, [] as Stored[]]));
-  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
+  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
   const searches: SearchObject[] = [];
   const outgoing: Array<{ envelope: SmtpEnvelope; message: string }> = [];
   const add = (path: string, raw: string, flags: string[] = [], date = new Date('2026-12-20T10:00:00Z')) => {
@@ -112,6 +112,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
       return client.mailbox;
     },
     search: async (query: SearchObject) => {
+      if (state.refuseSearch) throw new Error('no');
       searches.push({ ...query, seq: open });
       const max = query.uid ? Number(String(query.uid).split(':')[1]) : Infinity;
       const messageId = query.header?.['Message-ID'];
@@ -497,6 +498,13 @@ test('without MOVE and UIDPLUS, messages that another program has marked as dele
   assert.deepEqual(folders.get('INBOX')!.map((m) => m.flags.has('\\Deleted')), [true, true]);
   // What stays behind counts as gone
   await assert.rejects(provider.getMessage(id, {}), hasCode('MESSAGE_NOT_FOUND'));
+});
+
+test('a draft that was saved but not found is not reported as unsaved', async (t) => {
+  const { provider, folders, state } = fakeMailbox(t, { extensions: [] });
+  state.refuseSearch = true;
+  await assert.rejects(provider.createDraft({ to: ['a@x.test'], subject: 's', body: 'b', bodyType: 'text' }, false), hasCode('DRAFT_SAVED_UNREAD'));
+  assert.equal(folders.get('Draft')!.length, 1);
 });
 
 test('a copy whose original cannot be removed is reported', async (t) => {

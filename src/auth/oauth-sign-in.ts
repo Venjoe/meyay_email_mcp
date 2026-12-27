@@ -14,7 +14,7 @@ export function describeRefusal(body: { error?: unknown; error_description?: unk
   let text = `${body.error ?? status} ${body.error_description ?? ''}`.trim();
   for (const name of ['client_secret', 'refresh_token', 'code', 'code_verifier', 'device_code']) {
     const secret = form[name];
-    if (secret) for (const written of [secret, encodeURIComponent(secret)]) text = text.replaceAll(written, '…');
+    if (secret) for (const written of [secret, encodeURIComponent(secret), new URLSearchParams([['', secret]]).toString().slice(1)]) text = text.replaceAll(written, '…');
   }
   return text.slice(0, 500);
 }
@@ -257,23 +257,23 @@ export async function finishGoogleSignIn(signIn: BrowserSignIn, answer: { code?:
 export interface MailTokens {
   accessToken: string;
   refreshToken: string;
-  /** The names of who signed in, if the service told them. */
-  names: string[];
+  /** The address of who signed in, if the service told it. */
+  email: string | undefined;
 }
 
 /** From the ID token of OpenID Connect. It comes straight from the service, so its signature adds nothing. */
-function namesIn(idToken: unknown): string[] {
+function emailIn(idToken: unknown): string | undefined {
   try {
     const claims = JSON.parse(Buffer.from(String(idToken).split('.')[1]!, 'base64url').toString('utf8'));
-    const verified = claims.email_verified === false ? [] : [claims.email];
-    return [...verified, claims.preferred_username, claims.upn].filter((name) => typeof name === 'string').map((name) => name.trim().toLowerCase());
+    // Other names, such as preferred_username, may be whatever the person chose
+    return claims.email_verified === false || typeof claims.email !== 'string' ? undefined : claims.email.trim().toLowerCase();
   } catch {
-    return [];
+    return undefined;
   }
 }
 
 const serviceOf = (account: ImapOAuthAccountConfig) => new URL(account.tokenUrl).hostname;
-const mailTokens = ({ body }: Answer): MailTokens => ({ accessToken: body.access_token, refreshToken: body.refresh_token, names: namesIn(body.id_token) });
+const mailTokens = ({ body }: Answer): MailTokens => ({ accessToken: body.access_token, refreshToken: body.refresh_token, email: emailIn(body.id_token) });
 const clientForm = (account: ImapOAuthAccountConfig, secret?: string) => ({ client_id: account.clientId, ...(secret && { client_secret: secret }) });
 
 export const requestMailCode = (account: ImapOAuthAccountConfig, secret?: string) =>

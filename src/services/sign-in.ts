@@ -292,11 +292,11 @@ export class SignIns {
     const servers = signInServers(config);
     const stored = await this.store().get(config.credentialKey);
     const clientSecret = options.clientSecret?.trim() || (stored?.servers === servers ? stored.clientSecret : undefined);
-    const check = async ({ accessToken, refreshToken, names }: MailTokens): Promise<StoredCredential> => {
+    const check = async ({ accessToken, refreshToken, email }: MailTokens): Promise<StoredCredential> => {
       const credential = { refreshToken, ...(clientSecret && { clientSecret }), servers, accountHint: config.email, updatedAt: new Date().toISOString() };
       await this.verifyMail(config, credential, accessToken);
-      if (!names.includes(config.email.toLowerCase()) && !(await this.checksAddress(config, accessToken))) {
-        const who = names.length > 0 ? `Signed in as '${names.join("' / '")}', expected '${config.email}'.` : `It is unknown whether '${config.email}' signed in.`;
+      if (email !== config.email.trim().toLowerCase() && !(await this.checksAddress(config, accessToken))) {
+        const who = email ? `Signed in as '${email}', expected '${config.email}'.` : `It is unknown whether '${config.email}' signed in.`;
         throw new AppError('WRONG_MAILBOX', `${who} The mail server does not check the address, so nothing was saved. If it was the right one, add the scopes openid and email.`, 409);
       }
       return credential;

@@ -9,7 +9,6 @@ interface TokenService {
   tokenUrl: string;
   /** Missing if the client is in the encrypted store. */
   clientId?: string;
-  scopes?: string[];
   /** The servers that the stored sign-in is for, if they are settings of the account. */
   servers?: string;
 }
@@ -83,14 +82,14 @@ class StoredTokenProvider implements AccessTokenProvider {
       if (refreshed) return { result: refreshed };
       this.assertUsable(current);
 
-      const { name, tokenUrl, clientId, scopes } = this.service;
+      const { name, tokenUrl, clientId } = this.service;
       const secret = current.clientSecret;
       const form = {
         client_id: clientId ?? current.clientId!,
         ...(secret && { client_secret: secret }),
         grant_type: 'refresh_token',
         refresh_token: current.refreshToken,
-        ...(scopes && { scope: scopes.join(' ') }),
+        // No scope, which means all that were granted. Asking for one that was not would be refused
       };
       const res = await fetch(tokenUrl, {
         method: 'POST',
@@ -149,7 +148,7 @@ export class GoogleOAuthTokenProvider extends StoredTokenProvider {
 /** Access tokens for IMAP and SMTP. `servers` binds the sign-in to the servers that it was made for. */
 export class ImapOAuthTokenProvider extends StoredTokenProvider {
   constructor(config: ImapOAuthAccountConfig, servers: string, store: EncryptedCredentialStore | null) {
-    const { tokenUrl, clientId, scopes } = config;
-    super(config, { name: new URL(tokenUrl).hostname, tokenUrl, clientId, scopes, servers }, store);
+    const { tokenUrl, clientId } = config;
+    super(config, { name: new URL(tokenUrl).hostname, tokenUrl, clientId, servers }, store);
   }
 }

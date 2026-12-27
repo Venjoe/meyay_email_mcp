@@ -35,7 +35,7 @@ Servers with a certificate that no public authority has signed are refused, and 
 
 Paste it in the Web console under **额外信任的证书**, or give the file to the CLI with `--tls-certificate cert.pem` (in a container, a file in a folder that it sees, such as `data/`). Take the file from the server itself, not from a connection to it. Never give a private key; it is refused. Changing the certificate deletes the stored sign-in, like changing the server. A renewed certificate has to be entered again.
 
-For Proton Bridge, export the TLS certificates in its advanced settings and use `cert.pem`. The usual ports are 1143 for IMAP, which needs `--imap-security starttls`, and 1025 for SMTP. The password is the one that Bridge shows. Bridge only listens on its own computer.
+For Proton Bridge, export the TLS certificates in its advanced settings and use `cert.pem`. The usual ports are 1143 for IMAP, which needs `--imap-security starttls`, and 1025 for SMTP. The password is the one that Bridge shows. Bridge only accepts connections from its own computer, so run this server there without Docker. The default Docker setup cannot reach it, since `127.0.0.1` in the container is the container itself.
 
 ### Trusting the server's sender checks
 
@@ -114,6 +114,7 @@ API keys with an explicit account list also need the new alias. See `docs/ADMIN_
 - **`MAIL_AUTH_FAILED` with OAuth**: the server refused the token, also a new one. Check the scopes, that IMAP and SMTP are switched on, and that you signed in with the address of the account.
 - **`MISSING_REFRESH_TOKEN`, `OAUTH_REFRESH_FAILED`**: sign in again (step 3).
 - **`UNSUPPORTED_MAIL_SERVER`**: the server accepts no passwords, or no OAuth tokens. Use the other account type.
+- **`DRAFT_SAVED_UNREAD`**: the draft is in the drafts folder, but the server did not let it be read back. Look for it there before you save it again.
 - **`MOVE_INCOMPLETE`**: the message was copied, but the original could not be removed. Delete one of the two in your mail program.
 - **`UNTRUSTED_CERTIFICATE`**: the server's certificate is not trusted; see step 2.
 - **`SEND_RESULT_UNKNOWN`**: the mail server did not confirm the sending, so the message may be out. The server never repeats it and refuses the same content (`SEND_BLOCKED`) for 7 days, also after a restart. Check the sent folder and ask the recipient if needed; to send it anyway, change the draft's text, recipients or attachment names and approve the new version.

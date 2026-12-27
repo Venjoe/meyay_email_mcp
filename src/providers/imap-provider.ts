@@ -637,13 +637,18 @@ export class ImapProvider implements MailProvider {
     assertMessageFits(mime);
     const saved = await client.append(path, Buffer.from(mime, 'utf8'), ['\\Draft', '\\Seen']);
     if (!saved) throw refused('save the draft');
-    // Without UIDVALIDITY the number is a guess of the library
-    const draftId = saved.uid && saved.uidValidity
-      ? this.encodeId({ path, uidValidity: String(saved.uidValidity), uid: saved.uid })
-      : await this.findSaved(client, path, messageId);
-    if (!draftId) throw refused('return the ID of the saved draft');
-    const { ref, loaded } = await this.loadDraft(client, draftId);
-    return { ...this.snapshot(ref, loaded), autoCcApplied };
+    try {
+      // Without UIDVALIDITY the number is a guess of the library
+      const draftId = saved.uid && saved.uidValidity
+        ? this.encodeId({ path, uidValidity: String(saved.uidValidity), uid: saved.uid })
+        : await this.findSaved(client, path, messageId);
+      if (!draftId) throw refused('return the ID of the saved draft');
+      const { ref, loaded } = await this.loadDraft(client, draftId);
+      return { ...this.snapshot(ref, loaded), autoCcApplied };
+    } catch {
+      const text = "The draft was saved in the drafts folder, but could not be read back. Do not save it again: look for it in that folder with list_messages. If it replaces an earlier draft, that one is still there too.";
+      throw new AppError('DRAFT_SAVED_UNREAD', text, 502);
+    }
   }
 
   private async downloadFiles(client: ImapClient, uid: number, parts: MailPart[]): Promise<OutgoingFile[]> {

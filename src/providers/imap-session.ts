@@ -99,10 +99,15 @@ type SmtpAuth = {
 /** Not called XOAUTH2, for which nodemailer would choose another method and send the token as a password. */
 const TOKEN_METHOD = 'ACCESS-TOKEN';
 
+/** What fits into a command, which may have 512 characters with its line break. Longer ones go on a line of their own. */
+const MAX_AUTH_TOKEN = 512 - 'AUTH XOAUTH2 \r\n'.length;
+
 /** nodemailer's own way would try a refused token twice. */
 async function smtpToken({ auth, sendCommand }: SmtpAuth): Promise<void> {
   const { user, pass } = auth.credentials ?? auth;
-  const answer = await sendCommand(`AUTH XOAUTH2 ${Buffer.from(`user=${user}\x01auth=Bearer ${pass}\x01\x01`).toString('base64')}`);
+  const token = Buffer.from(`user=${user}\x01auth=Bearer ${pass}\x01\x01`).toString('base64');
+  let answer = await sendCommand(token.length > MAX_AUTH_TOKEN ? 'AUTH XOAUTH2' : `AUTH XOAUTH2 ${token}`);
+  if (token.length > MAX_AUTH_TOKEN && answer.status === 334) answer = await sendCommand(token);
   // Before the refusal the server sends its reason, which has to be answered
   const { status } = answer.status === 334 ? await sendCommand('') : answer;
   if (status !== 235) throw new Error('Refused');

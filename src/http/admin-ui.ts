@@ -791,7 +791,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     ['163 邮箱', ['163.com'], 'imap.163.com', 'smtp.163.com', 465, '先在 163 邮箱的设置里开启 IMAP 服务，再用它给出的授权密码。'],
     ['Forward Email', [], 'imap.forwardemail.net', 'smtp.forwardemail.net', 465, '在 Forward Email 的 Aliases 页面为这个地址生成密码。'],
     ['Fastmail', ['fastmail.com', 'fastmail.fm'], 'imap.fastmail.com', 'smtp.fastmail.com', 465, '在 Fastmail 的「Privacy & Security」里生成应用密码。'],
-    ['Proton Bridge', [], '127.0.0.1', '127.0.0.1', 1025, '用 Bridge 里显示的密码，不是 Proton 的登录密码。再从 Bridge 的高级设置导出 TLS 证书，把 cert.pem 的内容粘贴到「额外信任的证书」。Bridge 和本服务要在同一台电脑上；用 Docker 时把服务器改成容器能访问的地址。', 1143, 'starttls'],
+    ['Proton Bridge', [], '127.0.0.1', '127.0.0.1', 1025, '用 Bridge 里显示的密码，不是 Proton 的登录密码。再从 Bridge 的高级设置导出 TLS 证书，把 cert.pem 的内容粘贴到「额外信任的证书」。Bridge 只接受本机连接，所以本服务要直接在同一台电脑上运行，默认的 Docker 部署连不上它。', 1143, 'starttls'],
     ['AOL', ['aol.com'], 'imap.aol.com', 'smtp.aol.com', 465, '在 AOL 的「账户安全」页面生成应用密码。'],
   ];
   const NUMBER_FIELDS = ['dailySendLimit', 'imapPort', 'smtpPort'];
