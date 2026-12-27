@@ -32,9 +32,9 @@ export function signInStep(account: AccountConfig): string {
     case 'imap_password':
       return `Store its app password: imap-password --account ${alias}`;
     case 'gmail_oauth':
-      return `Sign in: gmail-oauth login and store, both with --email ${email}, and store with --credential-key ${account.credentialKey}. See scripts/setup-gmail-notes.md.`;
+      return `Sign in: gmail-oauth login and store, both with --email "${email}", and store with --credential-key ${account.credentialKey}. See scripts/setup-gmail-notes.md.`;
     case 'graph_delegated_oauth':
-      return `Sign in, with HOTMAIL_CLIENT_ID=${account.clientId} in .env: hotmail-oauth --email ${email} --credential-key ${account.credentialKey}`;
+      return `Sign in, with HOTMAIL_CLIENT_ID=${account.clientId} in .env: hotmail-oauth --email "${email}" --credential-key ${account.credentialKey}`;
     case 'graph_app_cert':
       return account.enabled
         ? `Create a new certificate: m365-account cert ${alias} --renew. Then register it, and run m365-account enable ${alias} ${account.tenantId} ${account.clientId}. See scripts/setup-m365-app-notes.md.`
@@ -166,8 +166,9 @@ export class AccountAdmin {
       throw new AppError('CREDENTIAL_KEY_IN_USE', `Another account uses the credential key '${alias.toLowerCase()}'. Choose another name.`, 409);
     }
     // An app password is stored after its account, so this one was left behind by a removal
-    if (input.provider === 'imap_password' && input.credentialKey === undefined && this.credentials?.has(alias.toLowerCase())) {
-      throw new AppError('CREDENTIAL_KEY_IN_USE', `A sign-in is still stored under '${alias.toLowerCase()}'. Choose another name.`, 409);
+    if (input.provider === 'imap_password' && input.credentialKey === undefined) {
+      if (!this.credentials) throw new AppError('MISSING_MASTER_KEY', 'CREDENTIALS_MASTER_KEY is required for IMAP accounts.', 400);
+      if (this.credentials.has(alias.toLowerCase())) throw new AppError('CREDENTIAL_KEY_IN_USE', `A sign-in is still stored under '${alias.toLowerCase()}'. Choose another name.`, 409);
     }
     const account = this.accounts.add({ ...defaults, ...input });
     this.record('admin_add_account', account.alias, { provider: account.provider, enabled: account.enabled });

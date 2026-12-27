@@ -376,6 +376,7 @@ test('an account can sign in at every moment of a certificate change, and a pass
   // Without the key the password cannot be deleted, so the server stays
   const keyless = new AccountAdmin({ accounts: store, audit, credentials: null, actor: 'test', lockPath: dbPath });
   await assert.rejects(keyless.update('work', { imapHost: 'b.test' }), code('MISSING_MASTER_KEY'));
+  assert.throws(() => keyless.add({ ...imap, alias: 'again', email: 'again@x.test' }), code('MISSING_MASTER_KEY'));
   // A change that is refused in the end gives the password back
   await credentials.set('work', { password: 'kept', updatedAt: '' });
   await assert.rejects(credentials.deleteThen('work', () => { throw new Error('refused'); }), /refused/);

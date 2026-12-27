@@ -91,13 +91,16 @@ docker compose exec meyay-email-mcp meyay-email-mcp account remove work --yes
 
 **Updating from a version with `config/accounts.json`:** back up `data/` and `config/`. The first start imports the file into the database, once. Later changes to it have no effect (`accounts_file_ignored` in the log). When all accounts work you can delete it, provided that the folder also holds `.env` or `data/email-mcp.db`: without Docker, the server recognizes its folder by one of these files.
 
-**Updating from a version with private keys in `certs/`:** back up `data/`, `certs/` and `.env`. Private keys of Microsoft 365 accounts are now kept in the encrypted credential store, so `.env` needs a `CREDENTIALS_MASTER_KEY` (section 3). Without Docker, the next start moves them. The container no longer sees `certs/`, so after `docker compose build` move them once with this command, before you start the new version:
+**Updating from a version with private keys in `certs/`:** back up `data/`, `certs/` and `.env`. Private keys of Microsoft 365 accounts are now kept in the encrypted credential store, so `.env` needs a `CREDENTIALS_MASTER_KEY` (section 3). Without Docker, stop all running servers first, also those that MCP clients start; the next start moves the keys. The container no longer sees `certs/`, so move them once, while the old version is stopped because it cannot read the changed accounts:
 
 ```bash
+docker compose build
+docker compose down
 docker compose run --rm -v "$PWD/certs:/app/certs:ro" meyay-email-mcp meyay-email-mcp account list
+docker compose up -d
 ```
 
-It reports `private_key_moved` for each account, or `private_key_not_moved` with the reason; without Docker, the server log shows the same. `account test` alone does not prove the move, because a key that was not moved still works from its file. Delete a key file only after `private_key_moved` was reported for its account and `account test` works.
+The third command reports `private_key_moved` for each account, or `private_key_not_moved` with the reason; without Docker, the server log shows the same. `account test` alone does not prove the move, because a key that was not moved still works from its file. Delete a key file only after `private_key_moved` was reported for its account and `account test` works.
 
 ---
 

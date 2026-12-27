@@ -188,7 +188,7 @@ export class EncryptedCredentialStore {
     if (!fs.existsSync(this.filePath)) return false;
     try {
       const map = this.readMapSync();
-      return Boolean(map[key]?.refreshToken || map[key]?.password || map[key]?.privateKey || map[key]?.next);
+      return Boolean(map[key]?.refreshToken || map[key]?.password || map[key]?.privateKey);
     } catch {
       return false;
     }

@@ -292,10 +292,13 @@ npm run admin -- audit list --account admin --limit 30
 
 更新前请先备份 `data/` 和 `config/`。首次启动新版本时，服务端会把 `config/accounts.json` 里的账户导入 SQLite，只导入一次。此后再修改这个文件不会生效（日志里会出现 `accounts_file_ignored`），请改用 `account` 命令；确认账户都正常后可以删除该文件，前提是文件夹里还有 `.env` 或 `data/email-mcp.db`（不用 Docker 时，服务靠这些文件认出自己的文件夹）。
 
-Microsoft 365 账户的私钥现在存进加密的 `data/credentials.enc`，不再使用 `certs/`。`.env` 里需要有 `CREDENTIALS_MASTER_KEY`。不用 Docker 时，下次启动会自动移入；使用 Docker 时，先备份 `data/`、`certs/` 和 `.env`，执行 `docker compose build`，再在启动新版本之前执行一次：
+Microsoft 365 账户的私钥现在存进加密的 `data/credentials.enc`，不再使用 `certs/`。`.env` 里需要有 `CREDENTIALS_MASTER_KEY`。先备份 `data/`、`certs/` 和 `.env`，并停掉所有旧版本的进程，因为旧版本读不了改过的账户。不用 Docker 时，下次启动会自动移入；使用 Docker 时执行：
 
 ```bash
+docker compose build
+docker compose down
 docker compose run --rm -v "$PWD/certs:/app/certs:ro" meyay-email-mcp meyay-email-mcp account list
+docker compose up -d
 ```
 
-每个账户会显示 `private_key_moved`；如果显示 `private_key_not_moved`，后面会写明原因，账户在不用 Docker 时继续使用原来的文件。没有移入的私钥仍会从原文件读取，所以只凭 `account test` 成功不能说明已经移入。请在看到该账户的 `private_key_moved`、并且 `account test` 正常之后，再自行删除私钥文件。
+第三条命令会为每个账户显示 `private_key_moved`；如果显示 `private_key_not_moved`，后面会写明原因，账户在不用 Docker 时继续使用原来的文件。没有移入的私钥仍会从原文件读取，所以只凭 `account test` 成功不能说明已经移入。请在看到该账户的 `private_key_moved`、并且 `account test` 正常之后，再自行删除私钥文件。

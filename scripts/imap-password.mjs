@@ -55,6 +55,8 @@ try {
   if (account.provider !== 'imap_password') throw new Error(`'${alias}' is not an imap_password account.`);
   if (!config.credentialsMasterKey) throw new Error('CREDENTIALS_MASTER_KEY is required.');
 
+  // Before the password is entered: the settings may have been changed by someone else
+  console.error(`It will be sent to ${account.imapHost} and ${account.smtpHost}. Press Ctrl+C if these are not the servers of your provider.`);
   // Providers display app passwords in groups separated by spaces
   const password = (await readHidden(`App password for ${account.email} (not shown): `)).replace(/\s+/g, '');
   if (!password) throw new Error('No password entered. Nothing was saved.');
