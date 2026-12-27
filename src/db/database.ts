@@ -2,6 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+/** SQLite does not apply the busy timeout to this switch, so others that open a new database at the same moment need a retry. */
+function useWal(db: DatabaseSync): void {
+  const until = Date.now() + 5000;
+  for (;;) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL;');
+      return;
+    } catch (err) {
+      const isBusy = ((err as { errcode?: number }).errcode ?? 0) % 256 === 5;
+      if (!isBusy || Date.now() > until) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 20);
+    }
+  }
+}
+
 export function openDatabase(dbPath: string): DatabaseSync {
   const isMemory = dbPath === ':memory:';
   if (!isMemory) {
@@ -12,7 +27,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
   const db = new DatabaseSync(dbPath);
   // First of all: other servers can be opening the same database
   db.exec('PRAGMA busy_timeout = 5000;');
-  db.exec('PRAGMA journal_mode = WAL;');
+  useWal(db);
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
