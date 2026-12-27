@@ -6,6 +6,7 @@ The repository must be public first: the README on npm links to it.
 2. Run the CI workflow by hand (**Actions → CI → Run workflow**) and merge when it passes.
 3. From a clean checkout of `main`, publish the npm package. Look at the file list first:
    ```bash
+   npm ci
    npm pack --dry-run
    npm publish
    ```
