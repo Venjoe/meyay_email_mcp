@@ -36,7 +36,7 @@ export interface MailSession {
   send(envelope: SmtpEnvelope, message: string): Promise<{ rejectedRecipients: string[] }>;
 }
 
-const setupHint = (alias: string) => `Run scripts/imap-password.mjs --account ${alias} (npm package: meyay-email-mcp imap-password) to store an app password.`;
+const setupHint = (alias: string) => `Run scripts/imap-password.mjs --account ${alias} (npm package: meyay-email-mcp imap-password --account ${alias}) to store an app password.`;
 
 export function checkImapReadiness(
   account: ImapPasswordAccountConfig,

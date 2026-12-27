@@ -14,6 +14,7 @@ Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.
    az login --tenant <tenantId> --allow-no-subscriptions
    pwsh scripts/provision-m365-app.ps1 -Alias work -Mailbox you@example.com -TenantId <tenantId> -CertPath work.crt.pem
    ```
+   With the npm package, the script is in the folder that `npm root -g` prints, under `meyay-email-mcp/scripts/`.
 3. Back on that computer, with the `clientId` printed by step 2:
    ```bash
    node scripts/m365-account.mjs enable work <tenantId> <clientId>

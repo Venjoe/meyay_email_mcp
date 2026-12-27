@@ -28,11 +28,13 @@ node scripts/gmail-oauth.mjs login --client ~/Downloads/client_secret_XXXX.json 
   | ssh <server> 'cd <deployment> && docker compose exec -T meyay-email-mcp node scripts/gmail-oauth.mjs store --credential-key gmail --email you@gmail.com'
 ```
 
-With the npm package, on the computer that runs the server, use its command instead:
+With the npm package on a single computer with a browser, use its command instead:
 
 ```bash
 meyay-email-mcp gmail-oauth login --client client_secret_XXXX.json --email you@gmail.com | meyay-email-mcp gmail-oauth store --credential-key gmail --email you@gmail.com
 ```
+
+If the server is another computer, install the package on both and put the second command behind SSH: `… | ssh <server> 'meyay-email-mcp gmail-oauth store --credential-key gmail --email you@gmail.com'`.
 
 Nothing is saved if you sign in with a different account or do not grant the Gmail permission. Then restart the server (`meyay-email-mcp start`, or with Docker):
 
