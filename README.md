@@ -17,7 +17,7 @@ Status: early development, not released yet.
 - **Per-client Bearer Token RBAC + Web/CLI Admin Console**:
   - Live SQLite-backed API key management (**instant hot-reload**, no restart needed).
   - Tokens stored only as **SHA-256 hashes**, plus optional **expiration**, **enable/disable toggle**, **one-click rotate**, **IP allowlist** (`100.64.*`), **per-key rate limits**, and **usage stats**.
-  - **Web Console (`/admin`)**: username/password login (**no default password**; created through the local CLI), CSRF protection, brute-force lockout, role presets, audit log viewer, and **Bind IP / Port** configuration.
+  - **Web Console (`/admin`)**: username/password login (**no default password**; created through the local CLI), CSRF protection, brute-force lockout, mailbox accounts, role presets, audit log viewer, and **Bind IP / Port** configuration.
   - **Local CLI (`npm run admin -- ...`)**: passwordless management for SSH, automation, and emergency password resets.
 - **Strict draft-then-send separation**:
   - **No direct send tool (`send_message`) exists anywhere in the server.**
@@ -52,10 +52,10 @@ npm test
 
 # 2. Prepare configuration & secrets (never committed to git)
 cp .env.example .env
-mkdir -p certs data
-chmod 700 certs data
+mkdir -p data
+chmod 700 data
 chmod 600 .env
-# The container must run as the owner of these folders
+# The container must run as the owner of this folder
 sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
 
 # 3. Generate AES-256-GCM master key for encrypted OAuth tokens

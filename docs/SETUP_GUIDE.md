@@ -35,8 +35,8 @@ mkdir -p ~/services && cd ~/services
 git clone https://github.com/Venjoe/meyay_email_mcp.git
 cd meyay_email_mcp
 
-mkdir -p certs data
-chmod 700 certs data
+mkdir -p data
+chmod 700 data
 
 cp .env.example .env
 chmod 600 .env
@@ -45,7 +45,7 @@ chmod 600 .env
 sed -i "s/^APP_UID=.*/APP_UID=$(id -u)/; s/^APP_GID=.*/APP_GID=$(id -g)/" .env
 ```
 
-> Run these commands as your normal (non-root) user. If `data/`, `config/`, or `certs/` were created by root (for example by an earlier `docker compose up`), fix ownership once with `sudo chown -R "$(id -u):$(id -g)" data config certs`.
+> Run these commands as your normal (non-root) user. If `data/` or `config/` were created by root (for example by an earlier `docker compose up`), fix ownership once with `sudo chown -R "$(id -u):$(id -g)" data config`.
 >
 > Do **not** copy `config/clients.example.json`: API keys are created in the Web console or CLI (section 6).
 
@@ -66,7 +66,7 @@ Paste the base64 output into `.env`:
 CREDENTIALS_MASTER_KEY=<your-32-byte-base64-key>
 ```
 
-> Store a backup copy of `CREDENTIALS_MASTER_KEY` in your password manager. Losing it requires re-authorizing Hotmail and Gmail and entering IMAP app passwords again.
+> Store a backup copy of `CREDENTIALS_MASTER_KEY` in your password manager. Losing it requires re-authorizing Hotmail and Gmail, entering IMAP app passwords again, and new certificates for Microsoft 365.
 
 ---
 
@@ -78,7 +78,7 @@ docker compose up -d --build
 
 ### Mailboxes
 
-Mailboxes are added, changed and removed with the CLI while the server runs; no restart is needed. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
+Mailboxes are added, changed and removed while the server runs; no restart is needed. The Web console has a tab for this (**邮箱账户**), and the CLI does the same. Sign-ins are stored with the CLI only: the console shows the command. When the IMAP or SMTP server of an account changes, its app password is deleted and has to be entered again. In the container the CLI is `docker compose exec meyay-email-mcp meyay-email-mcp`, without Docker `meyay-email-mcp`:
 
 ```bash
 docker compose exec meyay-email-mcp meyay-email-mcp account list
@@ -90,6 +90,14 @@ docker compose exec meyay-email-mcp meyay-email-mcp account remove work --yes
 `help` lists the settings of each type. `account remove` also deletes the stored sign-in, the rules and unsent draft records of the account, and its entry in API keys, so a new account of the same name does not inherit access. Keys for all accounts (`*`) stay as they are, and so do the audit logs and the mailbox itself. Audit logs and the daily send count belong to the name, so choose a new name for a different mailbox: keys with `audit:read` would otherwise see the entries of the old one. A key without any account left can no longer open a mailbox.
 
 **Updating from a version with `config/accounts.json`:** back up `data/` and `config/`. The first start imports the file into the database, once. Later changes to it have no effect (`accounts_file_ignored` in the log). When all accounts work you can delete it, provided that the folder also holds `.env` or `data/email-mcp.db`: without Docker, the server recognizes its folder by one of these files.
+
+**Updating from a version with private keys in `certs/`:** back up `data/`, `certs/` and `.env`. Private keys of Microsoft 365 accounts are now kept in the encrypted credential store, so `.env` needs a `CREDENTIALS_MASTER_KEY` (section 3). Without Docker, the next start moves them. The container no longer sees `certs/`, so after `docker compose build` move them once with this command, before you start the new version:
+
+```bash
+docker compose run --rm -v "$PWD/certs:/app/certs:ro" meyay-email-mcp meyay-email-mcp account list
+```
+
+It reports `private_key_moved` for each account, or `private_key_not_moved` with the reason. When `account test` works, delete the key files.
 
 ---
 
@@ -103,19 +111,12 @@ Summary for each tenant, after `docker compose exec meyay-email-mcp meyay-email-
    - `Mail.Send`
    - Admin consent granted **and** `appRoleAssignments` verified on the service principal.
 2. Restrict mailbox access with Exchange Online **Application Access Policy** (`RestrictAccess`) so the app can ONLY access that single mailbox.
-3. Place the unencrypted RSA private key PEM file in `./certs/`, named after the account alias, e.g. `certs/work.key.pem`.
-4. Restrict permissions:
+3. Create the certificate, upload its public part to the app registration, then save the IDs and enable the account:
    ```bash
-   chmod 600 certs/*.key.pem
+   docker compose exec -T meyay-email-mcp meyay-email-mcp m365-account cert work > work.crt.pem
+   docker compose exec meyay-email-mcp meyay-email-mcp m365-account enable work TENANT_ID CLIENT_ID
    ```
-   > **Docker non-root UID note:** The container runs as `APP_UID:APP_GID` from `.env` (default `1000:1000`). Files in `./certs/` must be owned by that user; never make them world-readable.
-5. Save the IDs and the certificate's SHA-1 thumbprint (hex without colons), and enable the account:
-   ```bash
-   docker compose exec meyay-email-mcp meyay-email-mcp account update work --tenant-id TENANT_ID --client-id CLIENT_ID --cert-thumbprint THUMBPRINT --enabled true
-   ```
-   The private key is expected at `./certs/<alias>.key.pem`; `--private-key-path` changes that.
-
-> **Path tip:** In `docker-compose.yml`, `./certs` is mounted to `/app/certs:ro`, and the server runs in `/app`. `./certs/work.key.pem` therefore works with and without Docker.
+   The private key stays in the encrypted credential store (`data/credentials.enc`) and is never shown.
 
 ---
 
@@ -328,9 +329,8 @@ Print it again after moving the installation or changing the Node.js version, be
 
 ### What to back up
 - `./data/email-mcp.db` (SQLite accounts, API keys, allowlist/blocklist + audit logs) — use `sqlite3 data/email-mcp.db ".backup /backup/email-mcp.db"`
-- `./data/credentials.enc` (encrypted Hotmail refresh token, Gmail refresh token and OAuth client, IMAP app passwords)
+- `./data/credentials.enc` (encrypted Hotmail refresh token, Gmail refresh token and OAuth client, IMAP app passwords, private keys of Microsoft 365 accounts)
 - `.env` (contains `CREDENTIALS_MASTER_KEY`)
-- `./certs/` (private keys of Microsoft 365 accounts)
 
 ### Rotating a compromised client token
 Rotate it live; the old token stops working immediately and no restart is needed:
@@ -348,4 +348,5 @@ Or click **Rotate (轮换)** in the Web console. Editing `config/clients.json` d
 - **`OAUTH_REFRESH_FAILED` (Gmail)**: See the troubleshooting section of `scripts/setup-gmail-notes.md`.
 - **`MAIL_AUTH_FAILED`, `SEND_RESULT_UNKNOWN` and other IMAP/SMTP errors**: See the troubleshooting section of `scripts/setup-imap-notes.md`.
 - **`GRAPH_API_ERROR (403)` on Office 365**: Confirm Entra `appRoleAssignments` AND Exchange Application Access Policy both allow that mailbox.
-- **`PERMISSION DENIED` reading `certs/*.key.pem` in Docker**: Make sure `APP_UID`/`APP_GID` in `.env` match the owner of `certs/`, `config/`, and `data/`.
+- **`Missing private key at /app/certs/...` in `/health`**: The key of an earlier version was not moved yet; see the end of section 3.
+- **`EACCES` or `permission denied` in Docker**: Make sure `APP_UID`/`APP_GID` in `.env` match the owner of `config/` and `data/`.

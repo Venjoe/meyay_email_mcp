@@ -6,7 +6,7 @@ services:
     image: meyay-email-mcp:latest
     container_name: meyay-email-mcp
     restart: unless-stopped
-    # Must own the bind-mounted ./data, ./config, and ./certs on the host (see `id -u` / `id -g`)
+    # Must own the bind-mounted ./data and ./config on the host (see `id -u` / `id -g`)
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     env_file:
       - .env
@@ -27,7 +27,6 @@ services:
       - "${BIND_IP:-127.0.0.1}:${PORT:-3840}:${PORT:-3840}"
     volumes:
       - ./config:/app/config:ro
-      - ./certs:/app/certs:ro
       - ./data:/app/data
       # Optional: mount host .env read-write so Web/CLI network changes update BIND_IP/PORT too
       # - ./.env:/app/.env

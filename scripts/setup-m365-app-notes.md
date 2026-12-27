@@ -8,11 +8,11 @@ Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.
    ```bash
    docker compose exec meyay-email-mcp meyay-email-mcp account add work --provider graph_app_cert --email you@example.com
    ```
-   Then create the certificate, on the host and not in the container, in the deployment directory (without Docker, the script finds the server's folder itself), as the owner of `certs/` (no `sudo`). This needs Node.js and OpenSSL:
+   Then create the certificate:
    ```bash
-   node scripts/m365-account.mjs cert work > work.crt.pem
+   docker compose exec -T meyay-email-mcp meyay-email-mcp m365-account cert work > work.crt.pem
    ```
-   The private key stays there. Copy only this public certificate to the admin workstation.
+   The private key stays in the encrypted credential store of the server. This file is only the public certificate: copy it to the admin workstation. It is valid for 730 days; `docker compose exec -T -e CERT_DAYS=365 …` changes that.
 2. On a workstation with PowerShell, the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules, and Azure CLI, signed in as an admin of that tenant:
    ```bash
    az login --tenant TENANT_ID --allow-no-subscriptions
@@ -24,12 +24,20 @@ Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.
    docker compose exec meyay-email-mcp meyay-email-mcp m365-account enable work TENANT_ID CLIENT_ID
    docker compose exec meyay-email-mcp meyay-email-mcp account test work
    ```
-   Without Docker: `meyay-email-mcp m365-account enable …`. A running server uses the account at once.
+   Without Docker, leave out `docker compose exec` and what belongs to it: `meyay-email-mcp m365-account enable …`. A running server uses the account at once.
 
 Notes:
 
 - If step 2 stops with "you first need to run the command: Enable-OrganizationCustomization", an Exchange administrator must run that command once. It applies to the whole tenant and cannot be undone. Then re-run step 2.
 - New Exchange permissions can take from minutes to a couple of hours to take effect. Until then Graph returns 403 `ErrorAccessDenied` even for the allowed mailbox.
+
+## Renewing the certificate
+
+Do this before the certificate expires. The account goes on with the old one until `enable`:
+
+1. `docker compose exec -T meyay-email-mcp meyay-email-mcp m365-account cert work --renew > work.crt.pem`
+2. Register the new certificate: run step 2 of the setup again, or upload it under `Certificates & secrets` → `Certificates`.
+3. `docker compose exec meyay-email-mcp meyay-email-mcp m365-account enable work TENANT_ID CLIENT_ID`, then `account test work`. Afterwards, remove the old certificate from the app registration.
 
 Do not also follow the manual steps below for the same app: the Graph permissions they grant are tenant-wide and would bypass the Exchange scope.
 
@@ -37,21 +45,9 @@ Do not also follow the manual steps below for the same app: the Graph permission
 
 Use this checklist for each Office 365 mailbox tenant (the examples use the alias `work`):
 
-1. **Generate an RSA keypair and self-signed X.509 certificate** (example):
-   ```bash
-   mkdir -p certs && chmod 700 certs
-   openssl req -x509 -newkey rsa:2048 -nodes \
-     -keyout certs/work.key.pem \
-     -out certs/work.crt.pem \
-     -days 730 \
-     -subj "/CN=meyay-email-mcp-work"
-   chmod 600 certs/work.key.pem
-   openssl x509 -in certs/work.crt.pem -noout -fingerprint -sha1
-   ```
-   Strip colons from the SHA-1 fingerprint to get the `--cert-thumbprint` for `account update` (see `docs/SETUP_GUIDE.md`, section 4).
+1. **Add the account and create its certificate**, as in step 1 of the scripted setup.
 
-2. **Upload `*.crt.pem` to the Entra ID App Registration** (`Certificates & secrets` → `Certificates`).
-   - Do **not** upload or commit `*.key.pem`.
+2. **Upload `work.crt.pem` to the Entra ID App Registration** (`Certificates & secrets` → `Certificates`).
 
 3. **Grant Microsoft Graph Application permissions + admin consent**:
    - `Mail.ReadWrite`
@@ -71,10 +67,20 @@ Use this checklist for each Office 365 mailbox tenant (the examples use the alia
      ```
    - Optional defense-in-depth: also configure Exchange Application RBAC (`Application Mail.ReadWrite`, `Application Mail.Send`) scoped to the mailbox custom attribute.
 
-5. **Copy only the private key PEM files to the server's `./certs/`** with `chmod 600` and readable by the container user.
-   - If exporting from a macOS `.pfx`, convert safely on the host:
-     ```bash
-     openssl pkcs12 -in source.pfx -nocerts -nodes -out certs/account.key.pem
-     chmod 600 certs/account.key.pem
-     ```
-   - Remember to rotate certificates before expiry and monitor `/health`.
+5. **Enable the account**, as in step 3 of the scripted setup. Remember to renew the certificate before it expires, and monitor `/health`.
+
+## Using your own certificate
+
+Instead of `m365-account cert`, send an unencrypted private key and its certificate, both as PEM text, to `import`. It prints the public certificate to register:
+
+```bash
+cat work.key.pem work.crt.pem | docker compose exec -T meyay-email-mcp meyay-email-mcp m365-account import work
+```
+
+From a `.pfx` file, without writing the key to disk:
+
+```bash
+openssl pkcs12 -in source.pfx -nodes | docker compose exec -T meyay-email-mcp meyay-email-mcp m365-account import work
+```
+
+Then register it and run `enable` as above, and delete the key file.

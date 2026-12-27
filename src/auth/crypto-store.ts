@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppError } from '../types.js';
+import type { CertificatePair } from './certificate.js';
 import { withFileLock } from './file-lock.js';
 
 export interface StoredCredential {
@@ -9,6 +10,11 @@ export interface StoredCredential {
   refreshToken?: string;
   /** Set for IMAP accounts. */
   password?: string;
+  /** Set for Microsoft 365 accounts, as PEM text. A key that was imported from an earlier version can lack the certificate. */
+  privateKey?: string;
+  certificate?: string;
+  /** Waits until the certificate is registered. Until then the server uses the pair above. */
+  next?: CertificatePair;
   updatedAt: string;
   accountHint?: string;
   /** Google only: its token endpoint requires the OAuth client's ID and secret with every refresh. */
@@ -164,7 +170,7 @@ export class EncryptedCredentialStore {
     if (!fs.existsSync(this.filePath)) return false;
     try {
       const map = this.readMapSync();
-      return Boolean(map[key]?.refreshToken || map[key]?.password);
+      return Boolean(map[key]?.refreshToken || map[key]?.password || map[key]?.privateKey);
     } catch {
       return false;
     }

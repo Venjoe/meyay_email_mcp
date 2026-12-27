@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createCertificate, readCertificatePair, thumbprint, type CertificatePair } from '../auth/certificate.js';
 import type { EncryptedCredentialStore } from '../auth/crypto-store.js';
 import { withFileLock } from '../auth/file-lock.js';
 import type { AccountStore, RemovedAccount } from '../db/account-store.js';
@@ -34,8 +37,62 @@ export function signInStep(account: AccountConfig): string {
       return `Sign in, with HOTMAIL_CLIENT_ID=${account.clientId} in .env: hotmail-oauth --email ${email} --credential-key ${account.credentialKey}`;
     case 'graph_app_cert':
       return account.enabled
-        ? `Put the private key of the certificate at ${account.privateKeyPath}.`
+        ? `Create a new certificate: m365-account cert ${alias} --renew. Then register it, and run m365-account enable ${alias} ${account.tenantId} ${account.clientId}. See scripts/setup-m365-app-notes.md.`
         : `Create a certificate: m365-account cert ${alias}. Then have the app registered, and run m365-account enable ${alias} TENANT_ID CLIENT_ID. See scripts/setup-m365-app-notes.md.`;
+  }
+}
+
+/** No alias has a colon, so this entry cannot be the sign-in of another account. */
+const certificateKey = (alias: string) => `cert:${alias.toLowerCase()}`;
+
+/**
+ * Earlier versions read private keys from files. This stores them encrypted, once. The files stay, because
+ * deleting them is up to their owner. An account whose key cannot be moved keeps using its file.
+ */
+export async function movePrivateKeys(accounts: AccountStore, credentials: EncryptedCredentialStore | null): Promise<void> {
+  for (const { config: account, version } of accounts.listStored()) {
+    if (account.provider !== 'graph_app_cert' || account.credentialKey || !account.privateKeyPath) continue;
+    const { alias } = account;
+    const file = path.resolve(account.privateKeyPath);
+    const isCurrent = () => accounts.listStored().some((stored) => stored.config.alias === alias && stored.version === version);
+    const finish = () => {
+      if (isCurrent()) accounts.update(alias, { credentialKey: certificateKey(alias), privateKeyPath: null });
+    };
+    try {
+      const isPending = account.certThumbprint === PENDING;
+      if (!fs.existsSync(file)) {
+        // Such an account never had a key. For all others, /health names the missing file
+        if (isPending) finish();
+        continue;
+      }
+      if (!credentials) throw new Error('CREDENTIALS_MASTER_KEY is not configured.');
+      const privateKey = fs.readFileSync(file, 'utf8');
+      const certificateFile = file.replace(/\.key\.pem$/, '.crt.pem');
+      let pair: CertificatePair | undefined;
+      if (certificateFile !== file && fs.existsSync(certificateFile)) {
+        const inUse = account.certThumbprint.replace(/:/g, '').trim().toUpperCase();
+        try {
+          pair = readCertificatePair(`${privateKey}\n${fs.readFileSync(certificateFile, 'utf8')}`);
+          if (!isPending && thumbprint(pair.certificate) !== inUse) pair = undefined;
+        } catch (err) {
+          // An account in use signs in with its key and the configured thumbprint, as before
+          if (isPending) throw err;
+        }
+      }
+      if (isPending && !pair) throw new Error(`${certificateFile} is missing.`);
+      const updatedAt = new Date().toISOString();
+      await credentials.set(certificateKey(alias), isPending ? { next: pair, updatedAt } : { privateKey, ...pair, updatedAt }, () => {
+        if (!isCurrent()) throw new Error('The account was changed meanwhile.');
+      });
+      finish();
+      const detail = 'The private key is now in the encrypted credential store. Make a backup of data/ and .env, then delete the file.';
+      console.error(JSON.stringify({ event: 'private_key_moved', account: alias, file, detail }));
+    } catch (err) {
+      // Another process was faster
+      if (!isCurrent()) continue;
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error(JSON.stringify({ event: 'private_key_not_moved', account: alias, file, detail }));
+    }
   }
 }
 
@@ -100,7 +157,7 @@ export class AccountAdmin {
     const defaults: Record<string, unknown> = { displayName: input.email, credentialKey: alias.toLowerCase() };
     if (input.provider === 'graph_delegated_oauth') defaults.scopes = HOTMAIL_SCOPES;
     if (input.provider === 'graph_app_cert') {
-      defaults.privateKeyPath = `./certs/${alias}.key.pem`;
+      defaults.credentialKey = certificateKey(alias);
       // `m365-account enable` fills these in
       const pending = ['tenantId', 'clientId', 'certThumbprint'].filter((field) => !input[field]);
       for (const field of pending) defaults[field] = PENDING;
@@ -151,6 +208,57 @@ export class AccountAdmin {
     );
     this.record('admin_update_account', account.alias, { fields: Object.keys(patch), enabled: account.enabled, passwordDeleted });
     return { account, passwordDeleted };
+  }
+
+  private certificateEntry(alias: string): { credentials: EncryptedCredentialStore; key: string; assertSame: () => void } {
+    const { id, config } = this.accounts.getStored(alias);
+    if (config.provider !== 'graph_app_cert') {
+      throw new AppError('INVALID_ACCOUNT', `'${config.alias}' is not a graph_app_cert account.`, 400);
+    }
+    if (!this.credentials) throw new AppError('MISSING_MASTER_KEY', 'CREDENTIALS_MASTER_KEY is required.', 400);
+    if (!config.credentialKey) {
+      throw new AppError('PRIVATE_KEY_NOT_MOVED', `The private key of '${config.alias}' is still in ${config.privateKeyPath}. See the message above.`, 409);
+    }
+    const assertSame = () => {
+      if (this.accounts.getStored(alias).id === id) return;
+      throw new AppError('ACCOUNT_CHANGED', `'${config.alias}' was replaced by another account. Nothing was done.`, 409);
+    };
+    return { credentials: this.credentials, key: config.credentialKey, assertSame };
+  }
+
+  /**
+   * The public certificate to register: the given or a new one, or the same as before if there already is one.
+   * A new one waits for enableCertificate(), so that the account goes on working with the old one.
+   */
+  async prepareCertificate(alias: string, options: { days: number; renew?: boolean; pair?: CertificatePair }): Promise<string> {
+    const { credentials, key, assertSame } = this.certificateEntry(alias);
+    return credentials.update(key, async (current) => {
+      assertSame();
+      if (!options.pair) {
+        if (current?.next) return { result: current.next.certificate };
+        if (current?.certificate && !options.renew) return { result: current.certificate };
+        if (current?.privateKey && !options.renew) {
+          throw new AppError('CERTIFICATE_UNKNOWN', `Only the private key of '${alias}' is stored. Use --renew to create a new pair.`, 409);
+        }
+      }
+      const next = options.pair ?? createCertificate(`meyay-email-mcp-${alias}`, options.days);
+      return { next: { ...current, next, updatedAt: new Date().toISOString() }, result: next.certificate };
+    });
+  }
+
+  /** Switches to the certificate of prepareCertificate(), after it was registered for this app. */
+  async enableCertificate(alias: string, ids: { tenantId: string; clientId: string }): Promise<AccountConfig> {
+    const { credentials, key, assertSame } = this.certificateEntry(alias);
+    // Refuses what update() would refuse before the old key is gone
+    this.accounts.preview(alias, { ...ids, enabled: true });
+    const certThumbprint = await credentials.update(key, async (current) => {
+      assertSame();
+      const pair = current?.next ?? current;
+      if (!pair?.certificate) throw new AppError('MISSING_CERT_KEY', `There is no certificate for '${alias}'; run 'cert ${alias}' first.`, 409);
+      const { privateKey, certificate } = pair;
+      return { next: { privateKey, certificate, updatedAt: new Date().toISOString() }, result: thumbprint(certificate) };
+    });
+    return (await this.update(alias, { ...ids, certThumbprint, enabled: true })).account;
   }
 
   /** Access ends first. A sign-in that could not be deleted is reported, not hidden. */

@@ -90,6 +90,7 @@ Accounts are in SQLite, without any secret. Every request reads them again, so c
 - `src/auth/crypto-store.ts` — AES-256-GCM encrypted store with atomic writes and mutex.
 - `src/auth/file-lock.ts` — lock (`credentials.enc.lock`) that keeps the server and the sign-in scripts from overwriting each other's changes.
 - `src/auth/google-auth.ts` — Gmail OAuth2 token refresh, bound to the configured mailbox.
+- `src/auth/certificate.ts` — Creates and reads the certificates of app-only accounts; the private keys are kept in the encrypted store.
 - `src/auth/graph-auth.ts` — MSAL App-Only certificate provider + MSA delegated OAuth2 provider.
 - `src/db/` — `node:sqlite` schema initialization, `AccountStore`, `PolicyStore`, `AuditStore`, `DraftStore`.
 - `src/providers/` — `MailProvider` interface, `GraphMailProvider`, `GmailProvider`, `ImapProvider` with `ImapSession`, and the shared `MailApiClient`, `compose.ts` and `mime.ts`.

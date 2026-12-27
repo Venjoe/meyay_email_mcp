@@ -96,7 +96,7 @@ async function main() {
   }
   // The client chooses the working directory, for example a project with files of its own or of someone else
   if (!process.env.EMAIL_MCP_HOME?.trim()) process.env.EMAIL_MCP_HOME = defaultHome();
-  const { db, mailService, authenticator } = setUp({ maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
+  const { db, mailService, authenticator } = await setUp({ maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
 
   // Tools are registered once. Their calls read the rights from this object, which every request renews.
   const principal = authenticator.authenticateLocalClient(clientId, false);

@@ -16,7 +16,7 @@ import { AuditStore } from '../db/audit-store.js';
 import { openDatabase } from '../db/database.js';
 import { loadEnvFile } from '../env.js';
 import { findExposedFiles, initHome, PATH_SETTINGS } from '../home.js';
-import { AccountAdmin, importAccounts, signInStep } from '../services/account-admin.js';
+import { AccountAdmin, importAccounts, movePrivateKeys, signInStep } from '../services/account-admin.js';
 import { ALL_PERMISSION_SCOPES, type PermissionScope } from '../types.js';
 
 const ACCOUNT_PROVIDERS = ['imap_password', 'gmail_oauth', 'graph_delegated_oauth', 'graph_app_cert'];
@@ -76,7 +76,7 @@ function accountOptions(flags: Map<string, string[]>, provider: string): Record<
   const settings: Record<string, unknown> = {};
   for (const name of flags.keys()) {
     const field = name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
-    if (name === 'provider' || field === 'alias' || !fields.includes(field)) {
+    if (['provider', 'alias', 'privateKeyPath'].includes(field) || !fields.includes(field)) {
       throw new Error(`--${name} is not a setting of ${provider} accounts that can be given here.`);
     }
     const value = getFlag(flags, name)!;
@@ -103,7 +103,7 @@ Setup:
 Commands of meyay-email-mcp only (in the source folder: node scripts/meyay-email-mcp.mjs <command>):
   start            Run the server
   stdio <clientId> Serve the MCP client that runs this command, with the permissions of that API key
-  gmail-oauth login|store, hotmail-oauth, imap-password, m365-account cert|enable
+  gmail-oauth login|store, hotmail-oauth, imap-password, m365-account cert|import|enable
                    Store the sign-in of a mailbox; see scripts/setup-*.md
 
 The folder is the current one if it holds a deployment, else the user's folder for application
@@ -121,7 +121,7 @@ Account Commands (running servers follow at once):
                                      [--imap-port 993] [--smtp-port 465] [--trusted-authserv-id <host>]
               gmail_oauth            Gmail
               graph_delegated_oauth  Personal Outlook.com and Hotmail: --client-id
-              graph_app_cert         Microsoft 365 with a certificate; m365-account fills in the IDs
+              graph_app_cert         Microsoft 365 with a certificate; m365-account stores it and fills in the IDs
               For all: [--display-name "..."] [--auto-cc-self true|false] [--daily-send-limit 20]
   account update <alias> [settings]  Settings as above; none removes an optional one
   account enable|disable <alias>
@@ -228,6 +228,11 @@ async function main() {
       // Keys imported after a removal would still have access to the account
       adminStore.seedApiKeysOnce(config.clients);
 
+      const credentials = config.credentialsMasterKey
+        ? new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey)
+        : null;
+      await movePrivateKeys(accountStore, credentials);
+
       if (sub === 'list') {
         const accounts = accountStore.list();
         if (flags.has('json')) console.log(JSON.stringify(accounts, null, 2));
@@ -239,9 +244,6 @@ async function main() {
         throw new Error('Usage: account list | add | update | enable | disable | test | remove <alias>. Run with `help` for the settings.');
       }
 
-      const credentials = config.credentialsMasterKey
-        ? new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey)
-        : null;
       const admin = new AccountAdmin({
         accounts: accountStore,
         audit: auditStore,

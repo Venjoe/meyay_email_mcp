@@ -35,7 +35,7 @@ export function createConnection(
   }
   const tokens =
     account.provider === 'graph_app_cert'
-      ? new GraphAppCertTokenProvider(account)
+      ? new GraphAppCertTokenProvider(account, credentialStore)
       : new GraphDelegatedOAuthTokenProvider(account, credentialStore);
   return {
     provider: new GraphMailProvider(account, tokens, { graphBaseUrl: config.graphBaseUrl, defaultMaxChars }),

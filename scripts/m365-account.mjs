@@ -1,21 +1,28 @@
 #!/usr/bin/env node
 /**
- *   node scripts/m365-account.mjs cert   <alias>
- *       Create certs/<alias>.key.pem and certs/<alias>.crt.pem if missing (needs openssl), then
- *       print the PUBLIC certificate. The private key never leaves this computer. With Docker, run
- *       this on the host, in the directory that holds .env: the container cannot write to certs/.
+ * The certificate with which a `graph_app_cert` account signs in. Its private key is kept in the encrypted
+ * credential store and never shown. With Docker, run this in the container:
+ * docker compose exec meyay-email-mcp node scripts/m365-account.mjs ...
+ *
+ *   node scripts/m365-account.mjs cert   <alias> [--renew]
+ *       Create a certificate if there is none, and print the PUBLIC part, to be registered in Entra.
+ *       --renew creates a new one, while the account goes on with the old one until `enable`.
+ *   node scripts/m365-account.mjs import <alias> < key-and-certificate.pem
+ *       Use a certificate from elsewhere instead.
  *   node scripts/m365-account.mjs enable <alias> <tenantId> <clientId>
- *       Save the IDs and thumbprint in the account and enable it. With Docker, run this in the
- *       container: docker compose exec meyay-email-mcp node scripts/m365-account.mjs enable ...
+ *       After registering it: save the IDs in the account, switch to the certificate, enable the account.
  */
-import { spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import './load-env.mjs';
+import { text } from 'node:stream/consumers';
+import { readCertificatePair } from '../dist/auth/certificate.js';
+import { EncryptedCredentialStore } from '../dist/auth/crypto-store.js';
+import { loadConfig } from '../dist/config.js';
+import { AccountStore } from '../dist/db/account-store.js';
+import { AuditStore } from '../dist/db/audit-store.js';
+import { openDatabase } from '../dist/db/database.js';
+import { loadEnvFile } from '../dist/env.js';
+import { AccountAdmin, importAccounts, movePrivateKeys } from '../dist/services/account-admin.js';
 
-const USAGE = 'Usage: m365-account.mjs cert <alias> | enable <alias> <tenantId> <clientId>';
+const USAGE = 'Usage: m365-account.mjs cert <alias> [--renew] | import <alias> | enable <alias> <tenantId> <clientId>';
 
 /** Accepts an ID with or without dashes or braces and returns it in the usual form. */
 function parseId(id) {
@@ -24,82 +31,40 @@ function parseId(id) {
   return parts.slice(1).join('-').toLowerCase();
 }
 
-function createPair(alias, keyPath, crtPath) {
-  const result = spawnSync(
-    'openssl',
-    ['req', '-x509', '-newkey', 'rsa:3072', '-sha256', '-nodes', '-days', process.env.CERT_DAYS || '730',
-      '-subj', `/CN=meyay-email-mcp-${alias}`, '-keyout', path.resolve(keyPath), '-out', path.resolve(crtPath)],
-    // Windows looks for programs in the working directory first, where others may be able to write
-    { encoding: 'utf8', cwd: process.platform === 'win32' ? os.homedir() : undefined }
-  );
-  if (result.status === 0) return;
-  // Neither file existed before, so removing both leaves nothing half-made for the next run
-  fs.rmSync(keyPath, { force: true });
-  fs.rmSync(crtPath, { force: true });
-  if (result.error?.code === 'ENOENT') throw new Error('openssl was not found. Install it, or add its folder to PATH.');
-  throw new Error(`Creating the certificate failed:\n${result.error?.message ?? result.stderr}`);
-}
-
-/** Refuses a mismatched pair rather than registering a certificate that cannot sign in. */
-function readCertificate(keyPath, crtPath) {
-  const certificate = new crypto.X509Certificate(fs.readFileSync(crtPath));
-  if (!certificate.checkPrivateKey(crypto.createPrivateKey(fs.readFileSync(keyPath)))) {
-    throw new Error(`${keyPath} and ${crtPath} do not match.`);
-  }
-  return certificate;
-}
-
-async function enable(alias, tenantId, clientId, certThumbprint) {
-  // Only this command needs the build
-  const [{ loadConfig }, { AccountStore }, { AuditStore }, { openDatabase }, { AccountAdmin, importAccounts }] = await Promise.all(
-    ['config', 'db/account-store', 'db/audit-store', 'db/database', 'services/account-admin'].map((name) => import(`../dist/${name}.js`))
-  );
-  const config = loadConfig();
-  const db = openDatabase(config.sqliteDbPath);
-  try {
-    const accounts = new AccountStore(db);
-    importAccounts(accounts, config.accountsConfigPath);
-    if (accounts.get(alias).provider !== 'graph_app_cert') throw new Error(`${alias} is not a graph_app_cert account.`);
-    const admin = new AccountAdmin({
-      accounts, audit: new AuditStore(db), credentials: null, actor: 'cli:local', lockPath: config.sqliteDbPath,
-    });
-    // The path is also right in the container, which runs in /app
-    const privateKeyPath = `./certs/${alias}.key.pem`;
-    await admin.update(alias, { tenantId, clientId, certThumbprint, privateKeyPath, enabled: true });
-  } finally {
-    db.close();
-  }
-}
-
+let db;
 try {
-  process.umask(0o077);
-  const [command, alias, ...rawIds] = process.argv.slice(2);
-  if (rawIds.length !== { cert: 0, enable: 2 }[command]) throw new Error(USAGE);
-  if (!/^[a-z0-9_-]+$/i.test(alias ?? '')) throw new Error(`Invalid alias: ${alias}`);
-  const ids = rawIds.map(parseId);
-  if (command === 'cert') {
-    if (!['.env', 'data', 'config'].some((name) => fs.existsSync(name))) {
-      throw new Error(`${process.cwd()} holds no deployment. Run this from the deployment directory.`);
-    }
-    fs.mkdirSync('certs', { recursive: true });
-  }
-  // Files created by another user (for example through sudo) are unreadable in the container
-  if (process.getuid && fs.existsSync('certs') && fs.statSync('certs').uid !== process.getuid()) {
-    throw new Error('Run this as the owner of certs/, without sudo.');
+  const args = process.argv.slice(2);
+  const [command, name, ...rawIds] = args.filter((arg) => arg !== '--renew');
+  const renew = args.includes('--renew');
+  if (!name || rawIds.length !== { cert: 0, import: 0, enable: 2 }[command] || (renew && command !== 'cert')) throw new Error(USAGE);
+  const [tenantId, clientId] = rawIds.map(parseId);
+  const days = Number(process.env.CERT_DAYS || 730);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('CERT_DAYS must be a number from 1 to 3650.');
+  if (command === 'import' && process.stdin.isTTY) {
+    throw new Error(`Send the private key and the certificate as PEM text: cat key.pem crt.pem | m365-account import ${name}`);
   }
 
-  const keyPath = `certs/${alias}.key.pem`;
-  const crtPath = `certs/${alias}.crt.pem`;
-  if (command === 'cert') {
-    if (!fs.existsSync(keyPath) && !fs.existsSync(crtPath)) createPair(alias, keyPath, crtPath);
-    process.stdout.write(readCertificate(keyPath, crtPath).toString());
+  loadEnvFile();
+  const config = loadConfig();
+  db = openDatabase(config.sqliteDbPath);
+  const accounts = new AccountStore(db);
+  importAccounts(accounts, config.accountsConfigPath);
+  const credentials = config.credentialsMasterKey
+    ? new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey)
+    : null;
+  await movePrivateKeys(accounts, credentials);
+  const { alias } = accounts.get(name);
+  const admin = new AccountAdmin({ accounts, audit: new AuditStore(db), credentials, actor: 'cli:local', lockPath: config.sqliteDbPath });
+  if (command === 'enable') {
+    const { certThumbprint } = await admin.enableCertificate(alias, { tenantId, clientId });
+    console.log(`${alias} enabled, certificate ${certThumbprint}`);
   } else {
-    if (!fs.existsSync(keyPath)) throw new Error(`Missing ${keyPath}; run 'cert ${alias}' first.`);
-    const thumbprint = readCertificate(keyPath, crtPath).fingerprint.replaceAll(':', '');
-    await enable(alias, ...ids, thumbprint);
-    console.log(`${alias} enabled, certificate ${thumbprint}`);
+    const pair = command === 'import' ? readCertificatePair(await text(process.stdin)) : undefined;
+    process.stdout.write(await admin.prepareCertificate(alias, { days, renew, pair }));
   }
 } catch (err) {
   console.error(`Error: ${err.message}`);
   process.exitCode = 1;
+} finally {
+  db?.close();
 }

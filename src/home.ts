@@ -37,7 +37,7 @@ function dependsOnFolder(value: string): boolean {
 }
 
 /**
- * The folder with .env, config/, data/ and certs/: EMAIL_MCP_HOME, or the working directory if it holds
+ * The folder with .env, config/ and data/: EMAIL_MCP_HOME, or the working directory if it holds
  * a deployment or the environment has ENV_FILE_PATH or a path relative to it, or else the user's folder for application data.
  * scripts/load-env.mjs follows the same rules.
  */
@@ -85,7 +85,7 @@ export function initHome(): { home: string; created: string[] } {
   if (!hasEnv && process.env.CREDENTIALS_MASTER_KEY !== undefined) {
     throw new Error('CREDENTIALS_MASTER_KEY is set in the environment and would win over the new key in .env. Unset it first.');
   }
-  for (const dir of ['data', 'certs']) fs.mkdirSync(path.join(home, dir), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(home, 'data'), { recursive: true, mode: 0o700 });
   if (hasEnv) return { home, created: [] };
   fs.writeFileSync(
     envFile,
@@ -131,7 +131,7 @@ function posixOthersMayRead(file: string): boolean {
 }
 
 /**
- * Private files and folders in `home`, and `others` that the settings name, which other users of the computer
+ * Private files and folders in `home`, certs/ being one of earlier versions, and `others` that the settings name, which other users of the computer
  * can open. Failing to find out is not an error: this only serves a warning.
  */
 export function findExposedFiles(home: string, others: string[] = []): string[] {

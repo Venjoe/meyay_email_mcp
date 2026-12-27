@@ -13,7 +13,7 @@ COPY scripts ./scripts
 RUN npm run build && npm prune --omit=dev
 
 # /app as it will be in the image, with the same command as the npm package
-RUN mkdir -p /out/app/bin /out/app/config /out/app/data /out/app/certs \
+RUN mkdir -p /out/app/bin /out/app/config /out/app/data \
     && mv package.json package-lock.json node_modules dist scripts /out/app/ \
     && rm /out/app/scripts/dev.mjs \
     && chmod +x /out/app/scripts/meyay-email-mcp.mjs \
@@ -24,7 +24,7 @@ LABEL org.opencontainers.image.source="https://github.com/Venjoe/meyay_email_mcp
       org.opencontainers.image.description="Self-hosted multi-mailbox email MCP server" \
       org.opencontainers.image.licenses="MIT"
 # Run as the image's built-in `node` user (UID/GID 1000), which matches the first user on most Linux hosts,
-# usually the one owning the bind-mounted data/, config/, and certs/. Override with APP_UID/APP_GID in compose.
+# usually the one owning the bind-mounted data/ and config/. Override with APP_UID/APP_GID in compose.
 # There is no RUN in this stage, so that no emulator is needed to build for another platform.
 COPY --from=builder --chown=node:node /out/ /
 WORKDIR /app

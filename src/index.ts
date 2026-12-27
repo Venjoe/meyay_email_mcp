@@ -1,8 +1,8 @@
 import { createHttpApp } from './http/app.js';
 import { setUp } from './setup.js';
 
-function main() {
-  const { config, db, adminStore, auditStore, accounts, accountAdmin, mailService, authenticator, cleanupTimer } = setUp();
+async function main() {
+  const { config, db, adminStore, auditStore, accounts, accountAdmin, mailService, authenticator, cleanupTimer } = await setUp();
 
   // There is no built-in Web Admin password: it comes from the operator, via env or the local CLI
   const adminStatus = adminStore.ensureBootstrapAdmin(config.adminDefaultUser, config.adminDefaultPassword);
@@ -90,7 +90,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (err) {
   console.error(JSON.stringify({ event: 'server_start_failed', detail: err instanceof Error ? err.message : String(err) }));
   process.exit(1);

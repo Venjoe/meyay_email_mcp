@@ -44,8 +44,12 @@ export interface GraphAppCertAccountConfig {
   provider: 'graph_app_cert';
   tenantId: string;
   clientId: string;
+  /** Of a key that was stored without its certificate. Otherwise the stored certificate counts. */
   certThumbprint: string;
-  privateKeyPath: string;
+  /** Entry in the encrypted store that holds the private key. */
+  credentialKey?: string;
+  /** Where earlier versions kept the private key. It moves to the store at the next start. */
+  privateKeyPath?: string;
   autoCcSelf: boolean;
   dailySendLimit: number;
   enabled: boolean;

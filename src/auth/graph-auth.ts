@@ -6,6 +6,7 @@ import {
   type GraphAppCertAccountConfig,
   type GraphDelegatedOAuthAccountConfig,
 } from '../types.js';
+import { thumbprint } from './certificate.js';
 import type { EncryptedCredentialStore } from './crypto-store.js';
 
 export interface AccessTokenProvider {
@@ -13,54 +14,64 @@ export interface AccessTokenProvider {
   checkReadiness(): { ok: boolean; detail: string };
 }
 
+const certificateHint = (alias: string) => `Run m365-account cert ${alias} to create one. See scripts/setup-m365-app-notes.md.`;
+
 /**
  * Office 365 App-Only certificate authentication via MSAL Node.
  * Matches existing Exchange Application Access Policy / RBAC setup.
  */
 export class GraphAppCertTokenProvider implements AccessTokenProvider {
   private readonly config: GraphAppCertAccountConfig;
+  private readonly store: EncryptedCredentialStore | null;
   private cca: ConfidentialClientApplication | null = null;
 
-  constructor(config: GraphAppCertAccountConfig) {
+  constructor(config: GraphAppCertAccountConfig, store: EncryptedCredentialStore | null) {
     this.config = config;
+    this.store = store;
   }
 
-  private getClient(): ConfidentialClientApplication {
-    if (this.cca) return this.cca;
-
-    const keyPath = path.resolve(this.config.privateKeyPath);
-    if (!fs.existsSync(keyPath)) {
-      throw new AppError(
-        'MISSING_CERT_KEY',
-        `Private key file not found for account '${this.config.alias}' at ${keyPath}`,
-        500
-      );
+  private async readKey(): Promise<{ privateKey: string; thumbprint: string }> {
+    const { alias, certThumbprint, credentialKey, privateKeyPath } = this.config;
+    const configured = certThumbprint.replace(/:/g, '').trim();
+    if (credentialKey) {
+      const stored = await this.store?.get(credentialKey);
+      if (!stored?.privateKey) throw new AppError('MISSING_CERT_KEY', `No private key stored for '${alias}'. ${certificateHint(alias)}`, 503);
+      return { privateKey: stored.privateKey, thumbprint: stored.certificate ? thumbprint(stored.certificate) : configured };
     }
+    const keyPath = path.resolve(privateKeyPath ?? '');
+    if (!privateKeyPath || !fs.existsSync(keyPath)) {
+      throw new AppError('MISSING_CERT_KEY', `Private key file not found for account '${alias}' at ${keyPath}`, 500);
+    }
+    return { privateKey: fs.readFileSync(keyPath, 'utf8'), thumbprint: configured };
+  }
 
-    const privateKey = fs.readFileSync(keyPath, 'utf8');
-    this.cca = new ConfidentialClientApplication({
+  private async getClient(): Promise<ConfidentialClientApplication> {
+    this.cca ??= new ConfidentialClientApplication({
       auth: {
         clientId: this.config.clientId,
         authority: `https://login.microsoftonline.com/${this.config.tenantId}`,
-        clientCertificate: {
-          thumbprint: this.config.certThumbprint.replace(/:/g, '').trim(),
-          privateKey,
-        },
+        clientCertificate: await this.readKey(),
       },
     });
     return this.cca;
   }
 
   checkReadiness(): { ok: boolean; detail: string } {
-    const keyPath = path.resolve(this.config.privateKeyPath);
-    if (!fs.existsSync(keyPath)) {
-      return { ok: false, detail: `Missing private key at ${keyPath}` };
+    const { alias, credentialKey, privateKeyPath } = this.config;
+    if (!credentialKey) {
+      const keyPath = path.resolve(privateKeyPath ?? '');
+      return privateKeyPath && fs.existsSync(keyPath)
+        ? { ok: true, detail: 'App-only certificate key present (unencrypted file)' }
+        : { ok: false, detail: `Missing private key at ${keyPath}` };
     }
-    return { ok: true, detail: 'App-only certificate key present' };
+    if (!this.store) return { ok: false, detail: 'CREDENTIALS_MASTER_KEY is not configured' };
+    return this.store.has(credentialKey)
+      ? { ok: true, detail: 'App-only certificate key present (encrypted)' }
+      : { ok: false, detail: `No private key stored. ${certificateHint(alias)}` };
   }
 
   async getAccessToken(): Promise<string> {
-    const cca = this.getClient();
+    const cca = await this.getClient();
     const result = await cca.acquireTokenByClientCredential({
       scopes: ['https://graph.microsoft.com/.default'],
     });

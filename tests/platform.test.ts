@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { X509Certificate } from 'node:crypto';
+import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { EncryptedCredentialStore } from '../src/auth/crypto-store.js';
+import { AccountStore } from '../src/db/account-store.js';
+import { openDatabase } from '../src/db/database.js';
 import { findExposedFiles } from '../src/home.js';
 
 const script = (name: string) => path.resolve('scripts', name);
@@ -15,6 +18,14 @@ const compiled = (name: string) => path.resolve('dist-test/src', name);
 function tempDir(t: TestContext): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-run-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
+
+/** An installed copy, in which the build is next to the scripts. */
+function install(t: TestContext): string {
+  const dir = tempDir(t);
+  fs.cpSync('scripts', path.join(dir, 'scripts'), { recursive: true });
+  fs.symlinkSync(path.resolve('dist-test/src'), path.join(dir, 'dist'), 'junction');
   return dir;
 }
 
@@ -78,10 +89,7 @@ test('the npm package has one command for the server, the CLI and the sign-in sc
   // Clients see the version that the server itself reports
   const { name, version } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
   assert.ok(fs.readFileSync('src/mcp/server.ts', 'utf8').includes(`name: '${name}',\n    version: '${version}',`));
-  // An installed copy, in which the build is next to the scripts
-  const installed = tempDir(t);
-  fs.cpSync('scripts', path.join(installed, 'scripts'), { recursive: true });
-  fs.symlinkSync(path.resolve('dist-test/src'), path.join(installed, 'dist'), 'junction');
+  const installed = install(t);
   const home = path.join(installed, 'home');
   const run = (...args: string[]) => {
     const command = path.join(installed, 'scripts/meyay-email-mcp.mjs');
@@ -100,7 +108,7 @@ test('the npm package has one command for the server, the CLI and the sign-in sc
   assert.match(run('hotmail-oauth').output, /--email/);
   assert.match(run('imap-password').output, /Usage: imap-password/);
   assert.match(run('m365-account').output, /Usage: m365-account/);
-  assert.match(run('m365-account', 'enable', 'work', '1'.repeat(32), '2'.repeat(32)).output, /run 'cert work' first/);
+  assert.match(run('m365-account', 'enable', 'work', '1'.repeat(32), '2'.repeat(32)).output, /no account 'work'/);
   assert.match(run('gmail-oauth').output, /Usage: gmail-oauth/);
   assert.match(run('gmail-oauth', 'store').output, /--/);
 });
@@ -120,6 +128,7 @@ test('without a deployment in the working directory, everything uses the folder 
     return { status, output: stdout + stderr };
   };
   const cli = compiled('cli/admin.js');
+  const m365 = path.join(install(t), 'scripts/m365-account.mjs');
 
   for (const missing of [run(cli, ['key', 'list']), run(compiled('index.js'))]) {
     assert.equal(missing.status, 1);
@@ -146,7 +155,11 @@ test('without a deployment in the working directory, everything uses the folder 
 
   assert.equal(run(cli, ['key', 'list']).status, 0);
   assert.equal(fs.existsSync(path.join(home, 'data/email-mcp.db')), true);
-  assert.match(run(script('m365-account.mjs'), ['enable', 'work', '1'.repeat(32), '2'.repeat(32)]).output, /run 'cert work' first/);
+  assert.match(run(m365, ['cert', 'work']).output, /no account 'work'/);
+  fs.writeFileSync(path.join(home, 'x.env'), '');
+  fs.writeFileSync(path.join(home, '.env'), `${settings}ENV_FILE_PATH=./x.env\n`);
+  assert.match(run(script('hotmail-oauth.mjs')).output, /sets ENV_FILE_PATH/);
+  fs.writeFileSync(path.join(home, '.env'), settings);
   assert.deepEqual(fs.readdirSync(elsewhere), ['.env']);
 
   // One absolute path does not make the current folder a deployment, nor does a folder named .env
@@ -178,7 +191,7 @@ test('without a deployment in the working directory, everything uses the folder 
   fs.rmSync(path.join(elsewhere, '.env'));
   fs.mkdirSync(path.join(elsewhere, '.env'));
   assert.equal(run(cli, ['key', 'list']).status, 0);
-  assert.match(run(script('m365-account.mjs'), ['enable', 'work', '1'.repeat(32), '2'.repeat(32)]).output, /run 'cert work' first/);
+  assert.match(run(m365, ['cert', 'work']).output, /no account 'work'/);
   assert.deepEqual(fs.readdirSync(elsewhere), ['.env']);
 
   // init must not create files that the server would then ignore
@@ -319,57 +332,100 @@ test('generate-master-key.mjs prints a 32-byte key', () => {
   assert.match(key, /^[A-Za-z0-9+/]{43}=\r?\n$/);
 });
 
-const noOpenssl = spawnSync('openssl', ['version']).status !== 0;
-
-test('m365-account.mjs creates a certificate and enables the account', { skip: noOpenssl }, (t) => {
-  const dir = tempDir(t);
+test('m365-account.mjs keeps the private key encrypted, and moves those of earlier versions', async (t) => {
+  const dir = install(t);
   const home = path.join(dir, 'home');
-  fs.mkdirSync(path.join(home, 'data'), { recursive: true });
-  // The scripts use the build next to them
-  fs.cpSync('scripts', path.join(dir, 'scripts'), { recursive: true });
-  fs.cpSync('dist-test/src', path.join(dir, 'dist'), { recursive: true });
-  fs.copyFileSync('package.json', path.join(dir, 'package.json'));
-  fs.symlinkSync(path.resolve('node_modules'), path.join(dir, 'node_modules'), 'junction');
-  const start = (file: string, args: string[]) =>
-    spawnSync(process.execPath, [path.join(dir, file), ...args], { cwd: home, env: cleanEnv({ EMAIL_MCP_HOME: home }), encoding: 'utf8' });
+  const start = (file: string, args: string[], input = '') =>
+    spawnSync(process.execPath, [path.join(dir, file), ...args], { cwd: dir, env: cleanEnv({ EMAIL_MCP_HOME: home }), encoding: 'utf8', input });
   const run = (...args: string[]) => start('scripts/m365-account.mjs', args);
   const cli = (...args: string[]) => start('dist/cli/admin.js', ['account', ...args]);
-  const account = () => JSON.parse(cli('list', '--json').stdout).find((a: { alias: string }) => a.alias === 'work');
+  const account = (alias = 'work') => JSON.parse(cli('list', '--json').stdout).find((a: { alias: string }) => a.alias === alias);
   const [tenant, client] = ['11111111-2222-3333-4444-555555555555', 'AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee'];
+  assert.equal(start('dist/cli/admin.js', ['init']).status, 0);
+  assert.equal(fs.existsSync(path.join(home, 'certs')), false);
+  const masterKey = /^CREDENTIALS_MASTER_KEY=(.+)$/m.exec(fs.readFileSync(path.join(home, '.env'), 'utf8'))![1]!;
+  const stored = (alias = 'work') => new EncryptedCredentialStore(path.join(home, 'data/credentials.enc'), masterKey).get(`cert:${alias}`);
   const added = cli('add', 'work', '--provider', 'graph_app_cert', '--email', 'me@work.test');
   assert.equal(added.status, 0, added.stderr);
-  assert.equal(account().enabled, false);
   assert.equal(cli('add', 'gmail', '--provider', 'gmail_oauth', '--email', 'me@gmail.test').status, 0);
+  assert.notEqual(cli('update', 'work', '--private-key-path', '/etc/passwd').status, 0);
 
   assert.match(run('enable', 'work', tenant, client).stderr, /run 'cert work' first/);
-  const created = run('cert', 'work');
+  const created = run('cert', 'Work');
   assert.equal(created.status, 0, created.stderr);
   const certificate = new X509Certificate(created.stdout);
   assert.equal(certificate.subject, 'CN=meyay-email-mcp-work');
+  assert.ok(certificate.verify(certificate.publicKey));
+  assert.equal(Math.round((Date.parse(certificate.validTo) - Date.now()) / 86_400_000), 730);
   assert.doesNotMatch(created.stdout, /PRIVATE/);
   assert.equal(run('cert', 'work').stdout, created.stdout);
-  if (process.platform !== 'win32') {
-    assert.equal(fs.statSync(path.join(home, 'certs/work.key.pem')).mode & 0o077, 0);
+  if (spawnSync('openssl', ['version']).status === 0) {
+    // A second opinion on the certificate, which this project encodes itself
+    const file = path.join(dir, 'work.crt.pem');
+    fs.writeFileSync(file, created.stdout);
+    const verified = spawnSync('openssl', ['verify', '-x509_strict', '-check_ss_sig', '-CAfile', file, file], { encoding: 'utf8' });
+    assert.match(verified.stdout, /: OK/, verified.stderr);
   }
 
-  assert.equal(run('cert', 'gmail').status, 0);
   for (const args of [['work', 'x', client], ['gmail', tenant, client], ['../work', tenant, client], ['work', tenant]]) {
     assert.notEqual(run('enable', ...args).status, 0, args.join(' '));
   }
+  assert.notEqual(run('cert', 'gmail').status, 0);
   assert.equal(account().enabled, false);
-
   const enabled = run('enable', 'work', tenant.replaceAll('-', ''), `{${client}}`);
   assert.equal(enabled.status, 0, enabled.stderr);
-  const { tenantId, clientId, certThumbprint, privateKeyPath, enabled: isEnabled } = account();
-  assert.deepEqual(
-    { tenantId, clientId, certThumbprint, privateKeyPath, isEnabled },
-    {
-      tenantId: tenant, clientId: client.toLowerCase(), certThumbprint: certificate.fingerprint.replaceAll(':', ''),
-      privateKeyPath: './certs/work.key.pem', isEnabled: true,
-    }
-  );
+  const thumbprint = certificate.fingerprint.replaceAll(':', '');
+  const { tenantId, clientId, certThumbprint, credentialKey, privateKeyPath, enabled: isEnabled } = account();
+  assert.deepEqual([tenantId, clientId, certThumbprint, credentialKey, privateKeyPath, isEnabled],
+    [tenant, client.toLowerCase(), thumbprint, 'cert:work', undefined, true]);
+  const first = (await stored())!;
+  assert.ok(certificate.checkPrivateKey(createPrivateKey(first.privateKey!)));
 
-  // A certificate that does not belong to the key could never sign in
-  fs.copyFileSync(path.join(home, 'certs/gmail.crt.pem'), path.join(home, 'certs/work.crt.pem'));
-  for (const args of [['cert', 'work'], ['enable', 'work', tenant, client]]) assert.match(run(...args).stderr, /do not match/);
+  // The account goes on with the old certificate until the new one is registered
+  const renewed = run('cert', 'work', '--renew').stdout;
+  assert.notEqual(renewed, created.stdout);
+  assert.equal(run('cert', 'work').stdout, renewed);
+  assert.equal((await stored())!.privateKey, first.privateKey);
+  assert.equal(run('enable', 'work', tenant, client).status, 0);
+  assert.deepEqual([(await stored())!.certificate, (await stored())!.next], [renewed, undefined]);
+  assert.equal(account().certThumbprint, new X509Certificate(renewed).fingerprint.replaceAll(':', ''));
+
+  // From elsewhere, for example with the certificate of its issuer
+  const importPem = (pem: string) => start('scripts/m365-account.mjs', ['import', 'work'], pem);
+  assert.match(importPem(first.privateKey! + renewed).stderr, /do not match/);
+  assert.match(importPem(created.stdout).stderr, /one private key/);
+  assert.equal(importPem(`Bag Attributes\n${first.privateKey}${renewed}${created.stdout}`).stdout, created.stdout);
+  assert.equal(run('enable', 'work', tenant, client).status, 0);
+  assert.equal(account().certThumbprint, thumbprint);
+  assert.equal(JSON.parse(cli('remove', 'work', '--yes').stdout).credential, 'deleted');
+  assert.equal(await stored(), null);
+
+  // Accounts of an earlier version: in use, in use without the certificate, not enabled yet, and without its file
+  const legacy = { provider: 'graph_app_cert', tenantId: tenant, clientId: client, displayName: 'x', autoCcSelf: true, dailySendLimit: 5 };
+  fs.mkdirSync(path.join(home, 'certs'));
+  const db = openDatabase(path.join(home, 'data/email-mcp.db'));
+  const accounts = new AccountStore(db);
+  for (const alias of ['used', 'bare', 'new', 'lost']) {
+    const isNew = alias === 'new';
+    accounts.add({
+      ...legacy, alias, email: `${alias}@x.test`, certThumbprint: isNew ? 'PENDING' : certificate.fingerprint.toLowerCase(),
+      privateKeyPath: `./certs/${alias}.key.pem`, enabled: !isNew,
+    });
+    if (alias !== 'lost') fs.writeFileSync(path.join(home, `certs/${alias}.key.pem`), first.privateKey!);
+    if (alias === 'used' || isNew) fs.writeFileSync(path.join(home, `certs/${alias}.crt.pem`), created.stdout);
+  }
+  db.close();
+  const moved = cli('list');
+  assert.equal(moved.stderr.match(/"private_key_moved"/g)?.length, 3, moved.stderr);
+  assert.doesNotMatch(cli('list').stderr, /private_key/);
+  for (const alias of ['used', 'bare', 'new']) {
+    assert.deepEqual([account(alias).credentialKey, account(alias).privateKeyPath], [`cert:${alias}`, undefined]);
+  }
+  assert.equal(account('lost').privateKeyPath, './certs/lost.key.pem');
+  const [used, bare, fresh] = [await stored('used'), await stored('bare'), await stored('new')];
+  assert.deepEqual([used!.certificate, bare!.certificate, fresh!.privateKey], [created.stdout, undefined, undefined]);
+  assert.equal(bare!.privateKey, first.privateKey);
+  assert.equal(run('cert', 'new').stdout, created.stdout);
+  assert.match(run('cert', 'bare').stderr, /--renew/);
+  assert.ok(fs.existsSync(path.join(home, 'certs/used.key.pem')));
 });

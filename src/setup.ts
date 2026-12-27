@@ -11,12 +11,12 @@ import { PolicyStore } from './db/policy-store.js';
 import { loadEnvFile } from './env.js';
 import { findExposedFiles } from './home.js';
 import { createConnection } from './providers/create.js';
-import { AccountAdmin, importAccounts } from './services/account-admin.js';
+import { AccountAdmin, importAccounts, movePrivateKeys } from './services/account-admin.js';
 import { AccountRegistry } from './services/account-registry.js';
 import { MailService } from './services/mail-service.js';
 
 /** Reads the settings and prepares everything that does not depend on how clients connect. */
-export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
+export async function setUp(limits: { maxAttachmentBytes?: number } = {}) {
   loadEnvFile();
   const config = loadConfig();
   const db = openDatabase(config.sqliteDbPath);
@@ -25,6 +25,10 @@ export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
   if (accountStore.list().length === 0) {
     console.error(JSON.stringify({ event: 'no_accounts', detail: 'Add one with the CLI command `account add`.' }));
   }
+  const credentialStore = config.credentialsMasterKey
+    ? new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey)
+    : null;
+  await movePrivateKeys(accountStore, credentialStore);
   const secretFiles = [
     config.envFilePath,
     config.credentialsFilePath,
@@ -54,9 +58,6 @@ export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
     console.log(JSON.stringify({ event: 'api_keys_seeded_from_config', count: seededKeys }));
   }
 
-  const credentialStore = config.credentialsMasterKey
-    ? new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey)
-    : null;
   const accounts = new AccountRegistry(accountStore, (account) => createConnection(account, credentialStore, config));
 
   const accountAdmin = (actor: string) =>
