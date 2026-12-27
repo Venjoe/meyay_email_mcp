@@ -91,7 +91,8 @@ test('a client can start the server itself, with the rights of one key', async (
 
 test('stdio needs a valid key, writes only messages to stdout, and ends with its client', async (t) => {
   const { command, home, project, env, keys } = install(t);
-  keys.createApiKey({ clientId: 'desktop', ...key });
+  // Starting is not a request, so the first one fits into any rate limit
+  keys.createApiKey({ clientId: 'desktop', ...key, rateLimitPerMin: 2 });
   keys.createApiKey({ clientId: 'remote-only', ...key, allowedIps: ['100.64.*'] });
   const run = (args: string[], input = '') =>
     spawnSync(process.execPath, [command, 'stdio', ...args], { cwd: project, env, input, encoding: 'utf8', timeout: 30_000 });
@@ -147,12 +148,14 @@ test('key snippet --stdio prints a configuration that works', (t) => {
   const { command, home, project, env, keys } = install(t);
   keys.createApiKey({ clientId: 'desktop', ...key });
   const snippet = spawnSync(process.execPath, [command, 'key', 'snippet', 'desktop', '--stdio'], {
-    cwd: os.tmpdir(), env: { ...env, EMAIL_MCP_HOME: home }, encoding: 'utf8',
+    cwd: os.tmpdir(), env: { ...env, EMAIL_MCP_HOME: home, CREDENTIALS_FILE_PATH: 'data/other.enc' }, encoding: 'utf8',
   });
   assert.equal(snippet.status, 0, snippet.stderr);
   const { email } = JSON.parse(snippet.stdout).mcpServers;
   assert.ok(path.isAbsolute(email.command));
   assert.equal(fs.realpathSync(email.env.EMAIL_MCP_HOME), fs.realpathSync(home));
+  // A setting of the shell, which the client does not know
+  assert.equal(path.relative(email.env.EMAIL_MCP_HOME, email.env.CREDENTIALS_FILE_PATH), path.join('data', 'other.enc'));
   const { status, stderr } = spawnSync(email.command, email.args, {
     cwd: project, env: { ...env, ...email.env }, input: '', encoding: 'utf8', timeout: 30_000,
   });

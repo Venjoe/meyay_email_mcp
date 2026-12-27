@@ -73,7 +73,7 @@ async function main() {
   const { db, mailService, authenticator } = setUp();
 
   // Tools are registered once. Their calls read the rights from this object, which every request renews.
-  const principal = authenticator.authenticateLocalClient(clientId);
+  const principal = authenticator.authenticateLocalClient(clientId, false);
   const transport = new CheckedStdio(() => Object.assign(principal, authenticator.authenticateLocalClient(clientId)));
 
   let stopping = false;
@@ -87,7 +87,8 @@ async function main() {
     stopping = true;
     if (transport.idle) return exit();
     transport.onidle = exit;
-    setTimeout(() => process.exit(1), 10_000).unref();
+    // A draft can wait a minute for its lock before it is sent
+    setTimeout(() => process.exit(1), 90_000).unref();
   };
   process.stdin.on('end', stop);
   process.stdin.on('close', stop);

@@ -3,6 +3,7 @@
  * Passwordless local CLI for managing Email MCP Server API keys, permissions,
  * Web Admin password, Bind IP & Port settings, and audit logs.
  */
+import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,7 @@ import { AdminStore } from '../db/admin-store.js';
 import { AuditStore } from '../db/audit-store.js';
 import { openDatabase } from '../db/database.js';
 import { loadEnvFile } from '../env.js';
-import { findExposedFiles, initHome } from '../home.js';
+import { findExposedFiles, initHome, PATH_SETTINGS } from '../home.js';
 import { ALL_PERMISSION_SCOPES, type PermissionScope } from '../types.js';
 
 function getDbPath(): string {
@@ -150,6 +151,8 @@ async function main() {
     }
     return;
   }
+  // Not those from the .env file, which every start reads again
+  const exportedPaths = PATH_SETTINGS.filter((name) => process.env[name]?.trim());
   loadEnvFile();
 
   const { positional, flags } = parseFlags(argv);
@@ -464,7 +467,10 @@ async function main() {
           const email = {
             command: process.execPath,
             args: [command, 'stdio', key.clientId],
-            env: { EMAIL_MCP_HOME: process.cwd() },
+            env: {
+              EMAIL_MCP_HOME: process.cwd(),
+              ...Object.fromEntries(exportedPaths.map((name) => [name, path.resolve(process.env[name]!.trim())])),
+            },
           };
           console.log(JSON.stringify({ mcpServers: { email } }, null, 2));
           return;

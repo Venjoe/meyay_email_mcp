@@ -506,9 +506,11 @@ export class MailService {
   ): Promise<DraftSnapshot> {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    const draft = await this.lockDrafts(config.alias, () =>
-      provider.updateDraft(draftId, input, config.autoCcSelf)
-    );
+    const draft = await this.lockDrafts(config.alias, async () => {
+      const updated = await provider.updateDraft(draftId, input, config.autoCcSelf);
+      if (updated.draftId !== draftId) this.draftStore.markReplaced(config.alias, draftId);
+      return updated;
+    });
     this.draftStore.upsert({
       account: config.alias,
       draftId: draft.draftId,
@@ -598,6 +600,10 @@ export class MailService {
       throw new AppError('ALREADY_SENT', 'This draft was already sent. It was not sent again.', 409);
     }
 
+    if (this.draftStore.isReplaced(config.alias, draftId)) {
+      throw new AppError('DRAFT_REPLACED', 'update_draft saved a newer version of this draft. Send that one.', 409);
+    }
+
     // Going by content and not by draft ID, the block survives a move and ends with any real edit,
     // wherever it was made
     const fingerprint = computeSendFingerprint(latest);
@@ -651,25 +657,26 @@ export class MailService {
     let rejectedRecipients: string[] = [];
     // Recorded beforehand, because this process can be ended before it knows the result
     this.draftStore.addUnconfirmedSend(fingerprint);
+    const audit = this.auditStore.record({
+      clientId: principal.clientId,
+      account: config.alias,
+      action: 'send_draft',
+      oldMessageId: draftId,
+      status: 'error',
+      details: { reason: 'send_result_unknown', verifiedSha256: latest.contentSha256 },
+    });
     try {
       rejectedRecipients = (await provider.sendDraft(draftId))?.rejectedRecipients ?? [];
     } catch (err) {
-      // The message may be out, which must stay traceable
+      // The message may be out, so what was recorded stays
       if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') {
-        this.auditStore.record({
-          clientId: principal.clientId,
-          account: config.alias,
-          action: 'send_draft',
-          oldMessageId: draftId,
-          status: 'error',
-          details: { reason: 'send_result_unknown', verifiedSha256: latest.contentSha256 },
-        });
         // An edit made elsewhere just before the sending may have gone out instead. If the draft
         // cannot be read now, only the approved content is blocked.
         const current = await provider.getDraft(draftId).catch(() => null);
         if (current) this.draftStore.addUnconfirmedSend(computeSendFingerprint(current));
       } else {
         this.draftStore.removeUnconfirmedSend(fingerprint);
+        this.auditStore.discard(audit.id);
       }
       throw err;
     }
@@ -681,19 +688,12 @@ export class MailService {
     });
     this.draftStore.removeUnconfirmedSend(fingerprint);
 
-    const audit = this.auditStore.record({
-      clientId: principal.clientId,
-      account: config.alias,
-      action: 'send_draft',
-      oldMessageId: draftId,
-      status: 'ok',
-      details: {
-        verifiedSha256: latest.contentSha256,
-        toCount: latest.to.length,
-        ccCount: latest.cc.length,
-        attachmentCount: latest.attachments.length,
-        ...(rejectedRecipients.length > 0 ? { rejectedCount: rejectedRecipients.length } : {}),
-      },
+    this.auditStore.finish(audit.id, 'ok', {
+      verifiedSha256: latest.contentSha256,
+      toCount: latest.to.length,
+      ccCount: latest.cc.length,
+      attachmentCount: latest.attachments.length,
+      ...(rejectedRecipients.length > 0 ? { rejectedCount: rejectedRecipients.length } : {}),
     });
 
     return {

@@ -631,6 +631,8 @@ test('a send that was cut off with its process stays blocked, one that failed fo
     fs.rmSync(dir, { recursive: true, force: true });
   });
   await assert.rejects(send(restarted), rejectsWith('SEND_BLOCKED'));
+  // It also counts towards the daily limit
+  assert.equal(restarted.auditStore.countSentSince('work', '2000-01-01'), 1);
   // A confirmed one can be repeated on purpose, with a new draft
   dying.provider.sendDraft = async () => {};
   await send(dying);
@@ -638,7 +640,7 @@ test('a send that was cut off with its process stays blocked, one that failed fo
   await send(restarted);
 });
 
-test('a sent draft is not sent again by another server', async (t) => {
+test('a sent or replaced draft is not sent by another server', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-shared-'));
   const file = path.join(dir, 'email-mcp.db');
   const first = setup(undefined, {}, file);
@@ -654,4 +656,9 @@ test('a sent draft is not sent again by another server', async (t) => {
   // As when the mail server did not let the draft be moved out of the drafts folder
   second.provider.getDraft = async () => draft;
   await assert.rejects(() => second.service.sendDraft(user, 'work', draft.draftId, draft.contentSha256), rejectsWith('ALREADY_SENT'));
+  const old = { ...draft, draftId: 'old' };
+  first.provider.updateDraft = async () => ({ ...draft, draftId: 'new' });
+  await first.service.updateDraft(user, 'work', 'old', { body: 'y' });
+  second.provider.getDraft = async () => old;
+  await assert.rejects(() => second.service.sendDraft(user, 'work', 'old', old.contentSha256), rejectsWith('DRAFT_REPLACED'));
 });

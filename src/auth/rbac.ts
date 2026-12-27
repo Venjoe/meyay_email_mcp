@@ -31,8 +31,8 @@ export class RbacAuthenticator {
     this.rateLimiter = options?.rateLimiter ?? new RateLimiter(60_000);
   }
 
-  /** Applies the live restrictions of an API key, counts the request, and returns the key's rights. */
-  private authorizeKey(adminStore: AdminStore, record: ApiKeyRecord, clientIp: string): ClientPrincipal {
+  /** Applies the live restrictions of an API key and returns its rights. Only requests count, not the start of a server. */
+  private authorizeKey(adminStore: AdminStore, record: ApiKeyRecord, clientIp: string, isRequest = true): ClientPrincipal {
     if (!record.enabled) {
       throw new AppError('TOKEN_DISABLED', `API key '${record.clientId}' is disabled.`, 403);
     }
@@ -46,7 +46,7 @@ export class RbacAuthenticator {
         403
       );
     }
-    if (record.rateLimitPerMin) {
+    if (isRequest && record.rateLimitPerMin) {
       const limitCheck = this.rateLimiter.check(record.clientId, record.rateLimitPerMin);
       if (!limitCheck.allowed) {
         throw new AppError(
@@ -56,7 +56,7 @@ export class RbacAuthenticator {
         );
       }
     }
-    adminStore.recordApiKeyUsage(record.clientId, clientIp);
+    if (isRequest) adminStore.recordApiKeyUsage(record.clientId, clientIp);
     return {
       clientId: record.clientId,
       accounts: [...record.accounts],
@@ -68,12 +68,12 @@ export class RbacAuthenticator {
    * For a client that started this process itself. Such a client can read the key database anyway, so a
    * token would prove nothing: the name only selects whose rights apply.
    */
-  authenticateLocalClient(clientId: string): ClientPrincipal {
+  authenticateLocalClient(clientId: string, isRequest = true): ClientPrincipal {
     const record = this.adminStore?.getApiKeyByClientId(clientId);
     if (!this.adminStore || !record) {
       throw new AppError('UNAUTHORIZED', `There is no API key '${clientId}'. Create it with the CLI command \`key add\`.`, 401);
     }
-    return this.authorizeKey(this.adminStore, record, '127.0.0.1');
+    return this.authorizeKey(this.adminStore, record, '127.0.0.1', isRequest);
   }
 
   authenticateAuthorizationHeader(authHeader: string | undefined, clientIp = ''): ClientPrincipal {

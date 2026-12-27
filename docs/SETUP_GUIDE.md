@@ -238,8 +238,8 @@ This needs an installation without Docker (npm package or source folder). `key s
 {
   "mcpServers": {
     "email": {
-      "command": "/usr/bin/node",
-      "args": ["/usr/lib/node_modules/meyay-email-mcp/scripts/meyay-email-mcp.mjs", "stdio", "desktop"],
+      "command": "/usr/local/bin/node",
+      "args": ["/usr/local/lib/node_modules/meyay-email-mcp/scripts/meyay-email-mcp.mjs", "stdio", "desktop"],
       "env": { "EMAIL_MCP_HOME": "/home/me/.local/share/meyay-email-mcp" }
     }
   }

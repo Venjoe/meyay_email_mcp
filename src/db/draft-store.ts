@@ -95,6 +95,15 @@ export class DraftStore {
       .run(input.draftId, input.account, input.contentSha256, input.sentBy, now, now, now, input.sentBy);
   }
 
+  /** An edit gave the draft a new ID. The old version can still exist if the mail server did not let go of it. */
+  markReplaced(account: string, draftId: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO replaced_drafts (account, draft_id) VALUES (?, ?)').run(account, draftId);
+  }
+
+  isReplaced(account: string, draftId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM replaced_drafts WHERE account = ? AND draft_id = ?').get(account, draftId) !== undefined;
+  }
+
   /** Records content that may be out, for all servers with this database and across restarts. */
   addUnconfirmedSend(fingerprint: string): void {
     this.db

@@ -64,6 +64,12 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (account, draft_id)
     );
 
+    CREATE TABLE IF NOT EXISTS replaced_drafts (
+      account TEXT NOT NULL,
+      draft_id TEXT NOT NULL,
+      PRIMARY KEY (account, draft_id)
+    );
+
     CREATE TABLE IF NOT EXISTS unconfirmed_sends (
       fingerprint TEXT PRIMARY KEY,
       created_at TEXT NOT NULL
