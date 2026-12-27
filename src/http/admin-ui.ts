@@ -355,7 +355,7 @@ export function renderAdminUiHtml(): string {
         <pre>Docker Compose 部署：修改后会尝试同步到挂载的 .env（若配置了 ENV_FILE_PATH），然后执行：
 docker compose up -d --force-recreate
 
-裸机 / systemd 部署：直接重启进程即可读取 SQLite 中的新 bind_ip 与 port：
+裸机 / systemd 部署：修改会同步到 .env，重启进程后生效。环境变量或 .env 中的值优先：
 systemctl restart meyay-email-mcp</pre>
       </div>
     </div>
@@ -409,7 +409,7 @@ npm run admin -- key rotate my-bot
 npm run admin -- key disable my-bot
 npm run admin -- key enable my-bot
 npm run admin -- key delete my-bot
-npm run admin -- password set --password "YourStrongNewPassword"
+npm run admin -- password set
 npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
       <h3>3. 安全提醒</h3>
       <ul style="color:var(--muted);font-size:13.5px;padding-left:20px;">
@@ -597,6 +597,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     editingAccount: null,
     signIn: null,
     network: { bindIp: '127.0.0.1', port: 3840, listenHost: '0.0.0.0' },
+    docker: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -670,6 +671,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     state.accounts = accountsRes.accounts;
     state.keys = keysRes.keys;
     state.network = netRes.settings;
+    state.docker = netRes.docker;
     renderPresetOptions();
     renderKeys();
     renderAccounts();
@@ -1174,8 +1176,10 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     $('netListenHost').value = state.network.listenHost;
     $('statNet').textContent = state.network.bindIp + ':' + state.network.port;
     const warn = $('netWarnBox');
-    if (state.network.bindIp === '0.0.0.0' || state.network.bindIp === '::') {
-      warn.textContent = '注意：当前 Host Bind IP 为 ' + state.network.bindIp + '，会监听所有网卡。请确认防火墙/Tailscale ACL 已限制访问。';
+    // In Docker the published address counts, otherwise the one the process listens on
+    const open = state.docker ? state.network.bindIp : state.network.listenHost;
+    if (open === '0.0.0.0' || open === '::') {
+      warn.textContent = '注意：当前' + (state.docker ? ' Host Bind IP ' : '进程监听地址') + '为 ' + open + '，会监听所有网卡。请确认防火墙/Tailscale ACL 已限制访问。';
       show(warn);
     } else {
       hide(warn);

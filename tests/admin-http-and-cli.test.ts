@@ -206,7 +206,8 @@ test('CLI manages API keys, permissions, password reset, and bind IP/port withou
   const rotOut = JSON.parse(run(['key', 'rotate', 'cli-bot']));
   assert.notEqual(rotOut.rawToken, addOut.rawToken);
 
-  const passOut = JSON.parse(run(['password', 'set', '--password', 'CliResetPass#2026']));
+  assert.match(spawnSync(process.execPath, [cliPath, 'password', 'set', '--password', 'CliResetPass#2026'], { env, encoding: 'utf8' }).stderr, /command lines/);
+  const passOut = JSON.parse(execFileSync(process.execPath, [cliPath, 'password', 'set'], { env, encoding: 'utf8', input: 'CliResetPass#2026\n' }));
   assert.equal(passOut.ok, true);
   assert.equal(passOut.mustChangePassword, false);
 

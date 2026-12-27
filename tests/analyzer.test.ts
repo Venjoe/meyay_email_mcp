@@ -48,7 +48,7 @@ test('marks allowlisted sender with passing auth as trusted', () => {
   const msg = makeMessage({
     from: { address: 'billing@trusted.org', name: 'Trusted Billing' },
     internetMessageHeaders: [
-      { name: 'Authentication-Results', value: 'spf=pass dkim=pass dmarc=pass' },
+      { name: 'Authentication-Results', value: 'spf=pass; dkim=pass; dmarc=pass' },
       { name: 'X-Forefront-Antispam-Report', value: 'SCL:1;PCL:0;BCL:0;CAT:NONE;' },
     ],
   });
@@ -81,7 +81,7 @@ test('escalates allowlisted sender with failed DMARC to critical spoofing', () =
   const msg = makeMessage({
     from: { address: 'cfo@partner.com', name: 'CFO' },
     internetMessageHeaders: [
-      { name: 'Authentication-Results', value: 'spf=fail dkim=fail dmarc=fail' },
+      { name: 'Authentication-Results', value: 'spf=fail; dkim=fail; dmarc=fail' },
     ],
   });
 
@@ -128,6 +128,15 @@ test('detects phishing HTML anchor mismatch, impersonation, and double-extension
   assert.ok(result.signals.includes('double_extension_attachment'));
   assert.ok(result.signals.includes('embedded_password_form'));
   assert.ok(result.signals.some((s) => s.startsWith('anchor_text_url_mismatch_')));
+  db.close();
+});
+
+test('warns about a message whose parts could not be read', () => {
+  const db = openDatabase(':memory:');
+  const noPolicy = new PolicyStore(db).evaluate({ account: 'work', fromAddress: 'sender@example.com', subject: 'Hello' });
+  assert.equal(analyzeMessageSecurity('work', makeMessage(), noPolicy).riskLevel, 'low');
+  const result = analyzeMessageSecurity('work', makeMessage({ structureUnreadable: true }), noPolicy);
+  assert.deepEqual([result.riskLevel, result.signals], ['high', ['unreadable_structure']]);
   db.close();
 });
 
@@ -181,6 +190,16 @@ test('only the receiving server header can verify the From domain', () => {
   // A second header may have been injected by the sender
   assert.equal(verified('spf=pass; dmarc=none', 'dmarc=pass'), false);
   assert.equal(parseAuthSignals([{ name: 'ARC-Authentication-Results', value: 'i=1; dmarc=pass' }]).fromDomainVerified, false);
+
+  // Text that the sender chose and the server copied
+  for (const sender of ['"x dmarc=pass "@a.test', '"x; dmarc=pass "@a.test', '"x\\"; dmarc=pass "@a.test', 'x; dmarc=pass@a.test']) {
+    for (const spf of [`spf=pass smtp.mailfrom=${sender}`, `spf=pass (mx.test: domain of ${sender} is allowed (yes)) smtp.mailfrom=a.test`]) {
+      const signals = parseAuthSignals([{ name: 'Authentication-Results', value: `mx.test; ${spf}; dmarc=fail header.from=b.test` }]);
+      assert.deepEqual([signals.spf, signals.dmarc, signals.fromDomainVerified], ['pass', 'fail', false], spf);
+    }
+  }
+  assert.equal(verified('mx.test; spf=pass (never closed smtp.mailfrom=a.test; dmarc=pass'), false);
+  assert.equal(verified('mx.test;\r\n dkim=pass header.i=@a.test;\r\n dmarc=pass (p=REJECT sp=NONE) header.from=a.test'), true);
 });
 
 test('brand impersonation matches whole words only', () => {

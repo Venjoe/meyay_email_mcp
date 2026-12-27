@@ -226,6 +226,8 @@ export interface MessageDetail extends MessageSummary {
   body: string;
   bodyTruncated: boolean;
   attachments: AttachmentMeta[];
+  /** The parts of the message are not known, so attachments may be missing in the list. */
+  structureUnreadable?: true;
   internetMessageHeaders?: MessageHeader[];
   untrustedContentNotice: string;
 }

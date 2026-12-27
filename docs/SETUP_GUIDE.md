@@ -211,7 +211,7 @@ docker compose logs -f meyay-email-mcp
 
 Verify health:
 ```bash
-curl -s http://${BIND_IP:-127.0.0.1}:${PORT:-3840}/health | jq .
+curl -s http://100.x.y.z:3840/health | jq .   # the BIND_IP and PORT from .env
 ```
 
 All enabled accounts should report `"ok": true`.

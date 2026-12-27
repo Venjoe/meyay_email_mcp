@@ -5,8 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline/promises';
-import { stdin as input, stdout as output } from 'node:process';
+import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import { EncryptedCredentialStore } from '../auth/crypto-store.js';
 import { ROLE_PRESETS } from '../auth/password.js';
@@ -19,6 +18,7 @@ import { loadEnvFile } from '../env.js';
 import { findExposedFiles, initHome, PATH_SETTINGS } from '../home.js';
 import { AccountAdmin, importAccounts, movePrivateKeys, signInStep } from '../services/account-admin.js';
 import { ALL_PERMISSION_SCOPES, type PermissionScope } from '../types.js';
+import { readHidden, signIn } from './sign-in.js';
 
 const ACCOUNT_PROVIDERS = ['imap_password', 'imap_oauth', 'gmail_oauth', 'graph_delegated_oauth', 'graph_app_cert'];
 
@@ -108,8 +108,8 @@ Commands of meyay-email-mcp only (in the source folder: node scripts/meyay-email
   m365-account cert|import|enable
                    The certificate of a Microsoft 365 account; see scripts/setup-m365-app-notes.md
 
-The folder is the current one if it holds a deployment, else the user's folder for application
-data. \`init\` prints it.
+The folder is the user's folder for application data, or the source folder if you work in it and it
+holds a deployment. \`init\` prints it.
 
 Environment variables:
   EMAIL_MCP_HOME   Use this folder instead
@@ -155,7 +155,7 @@ API Key Commands:
 
 Admin Password Commands (Web Console):
   password status
-  password set [--user admin] [--password <newPass>] [--require-change]
+  password set [--user admin] [--require-change]   Asks for the password, or reads it from a pipe
 
 Network Commands (Bind IP & Port):
   network show
@@ -174,13 +174,10 @@ Role Presets:
 `);
 }
 
-async function promptPassword(label: string): Promise<string> {
-  const rl = readline.createInterface({ input, output });
-  try {
-    return (await rl.question(`${label}: `)).trim();
-  } finally {
-    rl.close();
-  }
+/** Hidden in a terminal, or the first line of a pipe. Other users of the computer can see command lines. */
+async function readPassword(label: string): Promise<string> {
+  const entered = process.stdin.isTTY ? await readHidden(`${label}: `) : (await text(process.stdin)).split(/\r?\n/)[0]!;
+  return entered.trim();
 }
 
 async function main() {
@@ -271,10 +268,9 @@ async function main() {
       if (sub === 'sign-in') {
         const unknown = [...flags.keys()].find((name) => name !== 'client');
         if (unknown) throw new Error(`Unknown option --${unknown}.`);
-        const [{ createConnection }, { SignIns }, { signIn }] = await Promise.all([
+        const [{ createConnection }, { SignIns }] = await Promise.all([
           import('../providers/create.js'),
           import('../services/sign-in.js'),
-          import('./sign-in.js'),
         ]);
         const connect = (account: typeof current) => createConnection(account, credentials, config);
         await signIn(new SignIns({ accounts: accountStore, audit: auditStore, credentials, accountAdmin: () => admin, connect }), accountStore.getStored(current.alias), getFlag(flags, 'client'));
@@ -317,10 +313,10 @@ async function main() {
       }
       if (sub === 'set') {
         const username = getFlag(flags, 'user') ?? 'admin';
-        let newPassword = getFlag(flags, 'password');
-        if (!newPassword) {
-          newPassword = await promptPassword(`New password for '${username}' (min 8 chars)`);
+        if (flags.has('password')) {
+          throw new Error('Other users of this computer can see command lines. Leave --password out and type the password when asked, or pipe it in.');
         }
+        const newPassword = await readPassword(`New password for '${username}' (min 8 chars, not shown)`);
         const mustChange = flags.has('require-change');
         const updated = adminStore.setAdminPassword(username, newPassword, {
           mustChangePassword: mustChange,

@@ -142,7 +142,7 @@ Add the printed `email` entry under `mcpServers` in the client's configuration, 
 
 To run from the source folder instead, use `npm ci` and `npm run build` once, then `npm run admin -- <command>` for the CLI, `npm start` for the server, and `node scripts/m365-account.mjs` for certificates.
 
-The server and the CLI find this folder from anywhere. If the current folder already holds a deployment (`data/email-mcp.db`, `config/accounts.json` of an earlier version, or a `.env` of this server), they use that one instead. To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
+The server and the CLI find this folder from anywhere. In the source folder, they use that folder instead if it already holds a deployment (`data/email-mcp.db`, `config/accounts.json` of an earlier version, or a `.env` of this server). To choose a folder yourself, set `EMAIL_MCP_HOME` in the environment; a deployment in any other current folder is ignored. Relative paths in the settings start at the folder in use, and variables that are already set win over `.env`.
 
 The folder holds the keys to your mailboxes. The server warns at startup (`files_readable_by_others`) if other users of the computer can read it, which on Windows is common outside your user folder, for example on a second drive. Rights given to single accounts through access lists are not detected.
 

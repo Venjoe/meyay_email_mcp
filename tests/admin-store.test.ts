@@ -108,6 +108,25 @@ test('manages API key CRUD, rotate, enable/disable, IP allowlist, and network se
   db.close();
 });
 
+test('closing the server in .env or with the bind IP alone wins over what was saved before', () => {
+  const db = openDatabase(':memory:');
+  const store = new AdminStore(db);
+  const defaults = { bindIp: '127.0.0.1', port: 3840 };
+  const open = () => store.setNetworkSettings({ bindIp: '0.0.0.0', listenHost: '0.0.0.0', port: 4000 }, 'test', undefined, defaults);
+  open();
+  assert.deepEqual(store.dropOverriddenNetworkSettings({ bindIp: '0.0.0.0', port: '4000' }), []);
+  assert.deepEqual(store.dropOverriddenNetworkSettings({ bindIp: '127.0.0.1', port: '4000' }), ['bind_ip', 'listen_host']);
+  assert.equal(store.getNetworkSettings(defaults).listenHost, '127.0.0.1');
+  assert.equal(store.getNetworkSettings(defaults).port, 4000);
+
+  open();
+  assert.equal(store.setNetworkSettings({ bindIp: '100.64.0.1' }, 'test', undefined, defaults).settings.listenHost, '100.64.0.1');
+  // An address that was chosen on purpose stays
+  store.setNetworkSettings({ listenHost: '127.0.0.1' }, 'test', undefined, defaults);
+  assert.equal(store.setNetworkSettings({ bindIp: '0.0.0.0' }, 'test', undefined, defaults).settings.listenHost, '127.0.0.1');
+  db.close();
+});
+
 test('never creates a guessable admin and removes an unchanged legacy admin/admin account', () => {
   const db = openDatabase(':memory:');
   const store = new AdminStore(db);

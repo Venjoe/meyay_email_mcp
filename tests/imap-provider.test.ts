@@ -61,7 +61,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
   const allFolders = [...FOLDERS, ...extraFolders];
   t.mock.method(console, 'error', () => {});
   const folders = new Map(allFolders.map(([path]) => [path, [] as Stored[]]));
-  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, limitSearch: false, ignoresHeaders: false, refuseAll: false, fetchLimit: Infinity, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
+  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, limitSearch: false, ignoresHeaders: false, refuseAll: false, fetchLimit: Infinity, hidesStructure: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
   const searches: SearchObject[] = [];
   const outgoing: Array<{ envelope: SmtpEnvelope; message: string }> = [];
   const add = (path: string, raw: string, flags: string[] = [], date = new Date('2026-12-20T10:00:00Z')) => {
@@ -139,7 +139,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
           )
         );
         const headers = Buffer.from(m.raw.slice(0, m.raw.indexOf('\r\n\r\n') + 4));
-        return { uid: m.uid, flags: m.flags, internalDate: m.date, bodyStructure: node, headers, bodyParts } as unknown as FetchMessageObject;
+        return { uid: m.uid, flags: m.flags, internalDate: m.date, bodyStructure: state.hidesStructure ? undefined : node, headers, bodyParts } as unknown as FetchMessageObject;
       });
     },
     append: async (path: string, content: Buffer, flags: string[]) => {
@@ -217,6 +217,9 @@ test('message IDs are checked and never point to another message', async (t) => 
   const { provider, add, state } = fakeMailbox(t);
   const id = add('INBOX', mail({}));
   await assert.rejects(() => provider.getMessage('nonsense'), hasCode('INVALID_MESSAGE_ID'));
+  // The same reference written differently would get around what is blocked by ID
+  const respelled = Buffer.from(` ${Buffer.from(id, 'base64url').toString()}`).toString('base64url');
+  for (const other of [respelled, `${id}=`, `${id}\n`]) await assert.rejects(() => provider.getMessage(other), hasCode('INVALID_MESSAGE_ID'));
   await provider.moveMessage(id, 'archive');
   await assert.rejects(() => provider.getMessage(id), hasCode('MESSAGE_NOT_FOUND'));
   const other = add('INBOX', mail({}));
@@ -296,6 +299,25 @@ test('trash and junk folders are recognized by name when the server does not mar
     'Old/SPAM': 'junk', 'Junk Email': 'junk', Old: 'other', 'Spam reports': 'other',
   };
   for (const [folder, result] of Object.entries(expected)) assert.equal(await provider.classifyDestination(folder), result, folder);
+});
+
+test('mail does not become a draft by moving it, which would let it be deleted as one', async (t) => {
+  const { provider, add, folders } = fakeMailbox(t);
+  await assert.rejects(() => provider.moveMessage(add('INBOX', mail({})), 'drafts'), hasCode('NOT_A_DRAFT'));
+  assert.equal(folders.get('INBOX')!.length, 1);
+  // Undoing the move of a draft
+  const moved = await provider.moveMessage(add('Draft', mail({}), ['\\Draft']), 'archive');
+  await provider.moveMessage(moved.newMessageId, moved.fromFolderId!);
+  assert.equal(folders.get('Draft')!.length, 1);
+});
+
+test('a message whose parts are unknown is not shown as one without attachments', async (t) => {
+  const { provider, add, state } = fakeMailbox(t);
+  const id = add('INBOX', mail({}));
+  assert.equal((await provider.getMessage(id, {})).structureUnreadable, undefined);
+  state.hidesStructure = true;
+  const message = await provider.getMessage(id, {});
+  assert.deepEqual([message.hasAttachments, message.structureUnreadable], [true, true]);
 });
 
 test('moves return the new ID and can be undone; flags change, categories are refused', async (t) => {

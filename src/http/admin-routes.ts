@@ -623,7 +623,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       port: options.defaultPort,
       listenHost: options.defaultListenHost,
     });
-    res.json({ settings });
+    res.json({ settings, docker: process.env.DOCKER_CONTAINER === 'true' });
   });
 
   router.put('/api/network', requireSession(false), (req: AuthedRequest, res: Response) => {

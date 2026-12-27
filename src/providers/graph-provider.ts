@@ -737,8 +737,9 @@ export class GraphMailProvider implements MailProvider {
   async deleteDraft(draftId: string): Promise<void> {
     // Safety: verify target is actually a draft before removing it
     await this.getDraft(draftId);
-    await this.request('DELETE', `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}`, {
-      expectEmpty: true,
+    // DELETE would remove one that is already in the trash from the visible mailbox
+    await this.request('POST', `${this.mailboxPrefix}/messages/${encodeURIComponent(draftId)}/move`, {
+      body: { destinationId: 'deleteditems' },
     });
   }
 

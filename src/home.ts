@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readEnvText } from './env.js';
 
 const FOLDER = 'meyay-email-mcp';
@@ -13,6 +14,11 @@ const OWN_SETTING = /^\s*(export\s+)?(CREDENTIALS_MASTER_KEY|ACCOUNTS_CONFIG_PAT
 /** Some projects have a folder named .env. A named pipe, as password managers provide it, does count. */
 export function isFile(file: string): boolean {
   return fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() === false;
+}
+
+/** Whether this program runs from its source folder, with that as the working directory. */
+function inSourceFolder(): boolean {
+  return fs.realpathSync.native(fileURLToPath(new URL('..', import.meta.url))) === fs.realpathSync.native(process.cwd());
 }
 
 function isDeployment(dir: string): boolean {
@@ -37,18 +43,17 @@ function dependsOnFolder(value: string): boolean {
 }
 
 /**
- * The folder with .env, config/ and data/: EMAIL_MCP_HOME, or the working directory if it holds
+ * The folder with .env, config/ and data/: EMAIL_MCP_HOME, or the working directory if it is the source folder with
  * a deployment or the environment has ENV_FILE_PATH or a path relative to it, or else the user's folder for application data.
+ * A deployment in any other working directory is ignored: it can be someone else's, with settings that send tokens to them.
  */
 export function resolveHome(): string {
   const chosen = process.env.EMAIL_MCP_HOME?.trim();
   if (chosen) return path.resolve(chosen);
   const paths = PATH_SETTINGS.map((name) => process.env[name]?.trim() ?? '').filter((value) => value);
   // The file that ENV_FILE_PATH names can have relative paths, which have always started at the working directory
-  if (process.env.ENV_FILE_PATH?.trim() || paths.some(dependsOnFolder) || isDeployment(process.cwd())) return process.cwd();
-  const home = defaultHome();
-  // The environment alone can describe a whole deployment
-  return paths.length > 0 && !fs.existsSync(home) ? process.cwd() : home;
+  if (process.env.ENV_FILE_PATH?.trim() || paths.some(dependsOnFolder) || (inSourceFolder() && isDeployment(process.cwd()))) return process.cwd();
+  return defaultHome();
 }
 
 /** Makes the home folder the working directory, to which all relative paths in the settings refer. */
@@ -57,7 +62,7 @@ export function enterHome(): void {
   if (!fs.existsSync(home)) {
     throw new Error(
       `No settings found: ${home} does not exist. Create it with the CLI command \`init\`, ` +
-        'start from the folder of an existing deployment, or set EMAIL_MCP_HOME.'
+        'or set EMAIL_MCP_HOME to the folder of an existing deployment.'
     );
   }
   process.chdir(home);

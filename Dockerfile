@@ -30,6 +30,7 @@ COPY --from=builder --chown=node:node /out/ /
 WORKDIR /app
 
 ENV NODE_ENV=production
+ENV DOCKER_CONTAINER=true
 ENV HOST=0.0.0.0
 ENV PORT=3840
 ENV PATH=/app/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

@@ -141,7 +141,7 @@ function createFakeProvider(messages: Map<string, MessageDetail>): MailProvider 
   };
 }
 
-function setup(authResults = 'spf=pass dkim=pass dmarc=pass', accountOverride: object = {}, dbPath = ':memory:') {
+function setup(authResults = 'spf=pass; dkim=pass; dmarc=pass', accountOverride: object = {}, dbPath = ':memory:') {
   const db = openDatabase(dbPath);
   const policyStore = new PolicyStore(db);
   const auditStore = new AuditStore(db);
@@ -196,7 +196,7 @@ function setup(authResults = 'spf=pass dkim=pass dmarc=pass', accountOverride: o
         body: 'Wire body',
         bodyTruncated: false,
         attachments: [],
-        internetMessageHeaders: [{ name: 'Authentication-Results', value: 'spf=fail dkim=fail dmarc=fail' }],
+        internetMessageHeaders: [{ name: 'Authentication-Results', value: 'spf=fail; dkim=fail; dmarc=fail' }],
         untrustedContentNotice: 'notice',
       },
     ],

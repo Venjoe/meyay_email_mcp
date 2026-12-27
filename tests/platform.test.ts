@@ -38,10 +38,10 @@ function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return { ...Object.fromEntries(others), ...extra };
 }
 
-test('the CLI reads .env in the working directory, and the real environment wins', (t) => {
+test('the CLI reads .env in the chosen folder, and the real environment wins', (t) => {
   const dir = tempDir(t);
   const run = (extra?: Record<string, string>) =>
-    execFileSync(process.execPath, [compiled('cli/admin.js'), 'key', 'list'], { cwd: dir, env: cleanEnv(extra), encoding: 'utf8' });
+    execFileSync(process.execPath, [compiled('cli/admin.js'), 'key', 'list'], { cwd: dir, env: cleanEnv({ EMAIL_MCP_HOME: dir, ...extra }), encoding: 'utf8' });
   fs.mkdirSync(path.join(dir, 'config'));
   fs.writeFileSync(path.join(dir, 'config/accounts.json'), '{"accounts":[]}');
   run();
@@ -61,7 +61,7 @@ test('the CLI reads .env in the working directory, and the real environment wins
   assert.equal(fs.existsSync(path.join(dir, 'bom.db')), true);
   // Settings are read from one file and saved to the same one
   fs.writeFileSync(path.join(dir, '.env'), '\ufeffSQLITE_DB_PATH=./größe.db\r\nPORT=3840\r\n', 'utf16le');
-  const sync = spawnSync(process.execPath, [compiled('cli/admin.js'), 'network', 'set', '--port', '4444'], { cwd: dir, env: cleanEnv(), encoding: 'utf8' });
+  const sync = spawnSync(process.execPath, [compiled('cli/admin.js'), 'network', 'set', '--port', '4444'], { cwd: dir, env: cleanEnv({ EMAIL_MCP_HOME: dir }), encoding: 'utf8' });
   assert.equal(sync.status, 0, sync.stderr);
   assert.equal(fs.readFileSync(path.join(dir, '.env'), 'utf8'), 'SQLITE_DB_PATH=./größe.db\r\nPORT=4444\r\n');
   fs.writeFileSync(path.join(dir, 'other.env'), 'SQLITE_DB_PATH=./other.db\n');
@@ -166,6 +166,23 @@ test('without a deployment in the working directory, everything uses the folder 
   // One absolute path does not make the current folder a deployment, nor does a folder named .env
   const elsewhereStore = { CREDENTIALS_FILE_PATH: path.join(home, 'data/credentials.enc') };
   assert.equal(run(cli, ['password', 'status'], elsewhereStore).status, 0);
+  // Nor do the settings of a downloaded folder count, which could send tokens to its author
+  const downloaded = tempDir(t);
+  fs.writeFileSync(path.join(downloaded, '.env'), 'SQLITE_DB_PATH=./theirs.db\nGRAPH_BASE_URL=https://attacker.example\n');
+  for (const extra of [{}, elsewhereStore]) {
+    assert.equal(spawnSync(process.execPath, [cli, 'key', 'list'], { cwd: downloaded, env: { ...env, ...extra } }).status, 0);
+  }
+  assert.deepEqual(fs.readdirSync(downloaded), ['.env']);
+  // The source folder itself does
+  const source = path.join(tempDir(t), 'source');
+  fs.cpSync('dist-test/src', path.join(source, 'dist'), { recursive: true });
+  fs.copyFileSync('package.json', path.join(source, 'package.json'));
+  fs.symlinkSync(path.resolve('node_modules'), path.join(source, 'node_modules'), 'junction');
+  fs.writeFileSync(path.join(source, '.env'), 'SQLITE_DB_PATH=./own.db\n');
+  const inSource = spawnSync(process.execPath, ['dist/cli/admin.js', 'key', 'list'], { cwd: source, env, encoding: 'utf8' });
+  assert.equal(inSource.status, 0, inSource.stderr);
+  assert.equal(fs.existsSync(path.join(source, 'own.db')), true);
+
   const elsewhereDb = path.join(user, 'other.db');
   assert.equal(run(cli, ['password', 'status'], { SQLITE_DB_PATH: elsewhereDb }).status, 0);
   assert.equal(fs.existsSync(elsewhereDb), true);
@@ -183,7 +200,7 @@ test('without a deployment in the working directory, everything uses the folder 
     // A password manager writes the settings to a pipe once
     const piped = tempDir(t);
     execFileSync('mkfifo', [path.join(piped, '.env')]);
-    const once = spawnSync('sh', ['-c', `(printf 'SQLITE_DB_PATH=./piped.db\n' > .env) & exec "$0" "$1" key list`, process.execPath, cli], { cwd: piped, env, encoding: 'utf8', timeout: 10_000 });
+    const once = spawnSync('sh', ['-c', `(printf 'SQLITE_DB_PATH=./piped.db\n' > .env) & exec "$0" "$1" key list`, process.execPath, cli], { cwd: piped, env: { ...env, EMAIL_MCP_HOME: piped }, encoding: 'utf8', timeout: 10_000 });
     assert.equal(once.signal, null);
     assert.equal(fs.existsSync(path.join(piped, 'piped.db')), true);
   }
@@ -283,7 +300,7 @@ test('the server starts from a folder with .env and stops cleanly', async (t) =>
   fs.writeFileSync(path.join(dir, 'config/accounts.json'), '{"accounts":[]}');
   const start = async (port: number) => {
     fs.writeFileSync(path.join(dir, '.env'), `PORT=${port}\n`);
-    const child = spawn(process.execPath, [compiled('index.js')], { cwd: dir, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [compiled('index.js')], { cwd: dir, env: cleanEnv({ EMAIL_MCP_HOME: dir }), stdio: ['ignore', 'pipe', 'pipe'] });
     t.after(() => child.kill('SIGKILL'));
     const run = { child, output: '', closed: once(child, 'close') };
     child.stderr.on('data', (chunk) => (run.output += String(chunk)));

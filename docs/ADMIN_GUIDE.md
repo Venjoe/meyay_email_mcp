@@ -98,7 +98,7 @@
 ### 5. 修改 Bind IP 与端口
 
 进入 **「网络绑定 (Bind IP & Port)」** 标签页：
-- **Host Bind IP**：建议设为 `127.0.0.1` 或服务器的 **Tailscale IP**（如 `100.x.y.z`）。若设为 `0.0.0.0`，页面会显示安全警告。
+- **Host Bind IP**：建议设为 `127.0.0.1` 或服务器的 **Tailscale IP**（如 `100.x.y.z`）。若实际对外的地址是 `0.0.0.0`（Docker 看 Bind IP，裸机看进程监听地址），页面会显示安全警告。
 - **端口 (Port)**：`1–65535`。
 - **进程监听地址 (HOST)**：Docker 容器内通常保持 `0.0.0.0`，以便宿主机端口映射转发；裸机运行可改为具体 IP。
 - 保存后：
@@ -106,7 +106,7 @@
     ```bash
     docker compose up -d --force-recreate
     ```
-  - **裸机 / systemd 部署**：重启服务即可直接生效：
+  - **裸机 / systemd 部署**：修改会同步到 `.env`，重启服务后生效：
     ```bash
     systemctl restart meyay-email-mcp
     ```
@@ -223,11 +223,11 @@ npm run admin -- password status
 # 交互式修改密码（无需旧密码）
 npm run admin -- password set
 
-# 非交互式直接修改/重置密码（忘记密码时的应急方式）
-npm run admin -- password set --user admin --password "YourStrongNewPassword!"
+# 从文件读取新密码（用于脚本；密码不要写在命令行里，本机其他用户能看到）
+npm run -s admin -- password set --user admin < new-password.txt
 
 # 重置后强制对方下次 Web 登录再改一次密码
-npm run admin -- password set --user admin --password "TempPassword#1" --require-change
+npm run admin -- password set --user admin --require-change
 ```
 
 > 执行 `password set` 后，所有现有的 Web 登录会话会被立即注销。
@@ -241,9 +241,11 @@ npm run admin -- network show
 # 修改 Bind IP 和端口（自动尝试同步 .env）
 npm run admin -- network set --bind-ip 100.64.0.10 --port 3840
 
-# 修改裸机进程监听地址，且不同步 .env
-npm run admin -- network set --listen-host 127.0.0.1 --port 4000 --no-env-sync
+# 修改裸机进程监听地址
+npm run admin -- network set --listen-host 127.0.0.1 --port 4000
 ```
+
+> 启动时，环境变量或 `.env` 里写明的 `BIND_IP`、`PORT`、`HOST` 优先。与之不同的已保存设置会被清除，并记录 `saved_network_settings_dropped`。因此加上 `--no-env-sync` 后，只有 `.env` 里没有写的项目才会生效。
 
 ### 4. 其他辅助命令
 
@@ -274,7 +276,7 @@ npm run admin -- audit list --account admin --limit 30
 | `PORT` | `3840` | 服务端口 |
 | `HOST` | 同 `BIND_IP` | 裸机运行时的监听地址；Docker 内由 `docker-compose.yml` 固定为 `0.0.0.0` |
 | `APP_UID` / `APP_GID` | `1000` | 仅 Docker：容器运行用户，须与宿主机 `data/`、`config/` 的所有者一致 |
-| `EMAIL_MCP_HOME` | *(未设置)* | 仅用于不用 Docker 的部署，只能在环境变量中设置。指定存放 `.env`、`config/`、`data/` 的文件夹。未指定时，如果当前目录已有部署就用当前目录，否则用系统的标准位置（见 README）。`npm run admin -- init` 会创建这个文件夹并显示位置 |
+| `EMAIL_MCP_HOME` | *(未设置)* | 仅用于不用 Docker 的部署，只能在环境变量中设置。指定存放 `.env`、`config/`、`data/` 的文件夹。未指定时用系统的标准位置（见 README）；只有在源码文件夹中运行、且其中已有部署时才用源码文件夹。其他当前目录里的部署会被忽略。`npm run admin -- init` 会创建这个文件夹并显示位置 |
 | `ENV_FILE_PATH` | *(未设置)* | 若指定（例如 `/app/.env`），修改 Bind IP / Port 时同步更新 `.env`。不用 Docker 时，服务和 CLI 启动时也从这个文件读取设置，未指定则读上述文件夹中的 `.env`；已有的环境变量优先 |
 
 ---

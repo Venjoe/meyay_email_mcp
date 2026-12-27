@@ -6,7 +6,7 @@ import type { Operator, SignIns } from '../services/sign-in.js';
 const operator: Operator = { actor: 'cli:local', isAllowed: () => true };
 
 /** Asks for a secret without showing it. */
-function readHidden(prompt: string): Promise<string> {
+export function readHidden(prompt: string): Promise<string> {
   const { stdin, stderr } = process;
   if (!stdin.isTTY) throw new Error('Run this in a terminal, so that secrets can be entered without being shown.');
   return new Promise((resolve, reject) => {

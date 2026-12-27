@@ -1,3 +1,4 @@
+import { isFile } from './home.js';
 import { createHttpApp } from './http/app.js';
 import { setUp } from './setup.js';
 
@@ -19,6 +20,11 @@ async function main() {
     );
   }
 
+  const { BIND_IP, PORT, HOST } = process.env;
+  const dropped = adminStore.dropOverriddenNetworkSettings({ bindIp: BIND_IP?.trim(), port: PORT?.trim(), listenHost: HOST?.trim() });
+  if (dropped.length > 0) {
+    console.warn(JSON.stringify({ event: 'saved_network_settings_dropped', settings: dropped, detail: 'The environment or .env sets other values, which win.' }));
+  }
   const networkSettings = adminStore.getNetworkSettings({
     bindIp: config.bindIp,
     port: config.port,
@@ -41,7 +47,8 @@ async function main() {
       defaultBindIp: config.bindIp,
       defaultPort: config.port,
       defaultListenHost: config.host,
-      envFilePath: config.envFilePath,
+      // As the CLI does, so that both places agree at the next start
+      envFilePath: config.envFilePath ?? (process.env.DOCKER_CONTAINER !== 'true' && isFile('./.env') ? './.env' : undefined),
       sessionTtlHours: config.adminSessionTtlHours,
     },
   });

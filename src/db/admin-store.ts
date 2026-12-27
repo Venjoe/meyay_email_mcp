@@ -723,6 +723,22 @@ export class AdminStore {
     };
   }
 
+  /**
+   * Forgets saved settings that the environment or .env contradicts, and returns their names. Someone who closes the
+   * server there must not find it open because of an older value.
+   */
+  dropOverriddenNetworkSettings(explicit: { bindIp?: string; port?: string; listenHost?: string }): string[] {
+    const rows = this.db.prepare('SELECT key, value FROM server_settings').all() as unknown as Array<{ key: string; value: string }>;
+    const saved = new Map(rows.map((row) => [row.key, row.value]));
+    const differs = (key: string, value?: string) => Boolean(value) && saved.has(key) && saved.get(key) !== value;
+    const dropped = new Set<string>();
+    if (differs('bind_ip', explicit.bindIp)) dropped.add('bind_ip').add('listen_host');
+    if (differs('listen_host', explicit.listenHost)) dropped.add('listen_host');
+    if (differs('port', explicit.port)) dropped.add('port');
+    for (const key of dropped) this.db.prepare('DELETE FROM server_settings WHERE key = ?').run(key);
+    return [...dropped];
+  }
+
   setNetworkSettings(
     input: { bindIp?: string; port?: number; listenHost?: string },
     updatedBy: string,
@@ -738,6 +754,12 @@ export class AdminStore {
         updated_by = excluded.updated_by,
         updated_at = excluded.updated_at
     `);
+
+    const isWildcard = (ip: string) => ip === '0.0.0.0' || ip === '::';
+    if (input.bindIp !== undefined && input.listenHost === undefined && process.env.DOCKER_CONTAINER !== 'true') {
+      // Without Docker the listen host is what counts
+      if (isWildcard(this.getNetworkSettings(defaults).listenHost) && !isWildcard(input.bindIp)) input = { ...input, listenHost: input.bindIp };
+    }
 
     const envUpdates: Record<string, string> = {};
     if (input.bindIp !== undefined) {

@@ -71,6 +71,28 @@ function domainMatches(domain: string | null, base: string): boolean {
 }
 
 /**
+ * Splits an Authentication-Results header at its semicolons, without comments and quoted strings. Servers copy the
+ * envelope sender there, in which the sender can write anything. What follows one that does not end is dropped.
+ */
+function authSegments(header: string): string[] {
+  const segments = [''];
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < header.length; i += 1) {
+    const char = header[i]!;
+    if (char === '\\' && (quoted || depth > 0)) i += 1;
+    else if (quoted) quoted = char !== '"';
+    else if (char === '"' && depth === 0) quoted = true;
+    else if (char === '(') depth += 1;
+    else if (char === ')' && depth > 0) depth -= 1;
+    else if (depth > 0) continue;
+    else if (char === ';') segments.push('');
+    else segments[segments.length - 1] += char;
+  }
+  return segments;
+}
+
+/**
  * Reads the verdicts of the receiving server from the topmost Authentication-Results header. Lower
  * ones and ARC copies come from earlier hops or the sender, so they count neither for nor against.
  *
@@ -81,9 +103,13 @@ export function parseAuthSignals(headers: MessageHeader[], authservId?: string |
   const receiverResults = getHeaderValues(headers, 'Authentication-Results');
   const receiver = (receiverResults[0] ?? '').toLowerCase();
 
+  const segments = authSegments(receiver);
   const matchField = (field: string): string | undefined => {
-    const m = receiver.match(new RegExp(`(?:^|[;\\s])${field}=([a-z]+)`));
-    return m?.[1];
+    const pattern = new RegExp(`^\\s*${field}\\s*=\\s*([a-z]+)`);
+    const found = segments.flatMap((segment) => pattern.exec(segment)?.[1] ?? []);
+    // There is one result for the From domain. If there are several, one may come from a sender address without quotes
+    const strict = field === 'dmarc' || field === 'compauth';
+    return (strict ? found.find((verdict) => !verdict.endsWith('pass')) : undefined) ?? found[0];
   };
 
   const spfRaw = matchField('spf');
@@ -440,6 +466,12 @@ export function analyzeMessageSecurity(
     signals.push('risky_attachment_extension');
     warnings.push(`High-risk attachment type(s): ${attChecks.risky.join(', ')}`);
     score += 25;
+  }
+
+  if (message.structureUnreadable) {
+    signals.push('unreadable_structure');
+    warnings.push('The parts of this message could not be read, so it may have attachments that are not listed.');
+    score += 50;
   }
 
   const boundedScore = Math.max(0, Math.min(100, score));

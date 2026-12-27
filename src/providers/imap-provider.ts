@@ -195,7 +195,9 @@ export class ImapProvider implements MailProvider {
         Number.isSafeInteger(uid) &&
         Number(uid) > 0
       ) {
-        return { path, uidValidity, uid: Number(uid) };
+        const ref = { path, uidValidity, uid: Number(uid) };
+        // Drafts are blocked by their ID, so there must be only one way to write it
+        if (this.encodeId(ref) === id) return ref;
       }
     } catch {
       // Reported below
@@ -331,7 +333,7 @@ export class ImapProvider implements MailProvider {
       receivedAt: receivedAt(message) ?? '',
       isRead: message.flags?.has('\\Seen') ?? false,
       isDraft: isDraft || (message.flags?.has('\\Draft') ?? false),
-      hasAttachments: leafParts(payload).files.some((f) => !isInlineFile(f)),
+      hasAttachments: !message.bodyStructure || leafParts(payload).files.some((f) => !isInlineFile(f)),
       flagStatus: message.flags?.has('\\Flagged') ? 'flagged' : 'notFlagged',
       categories: [],
       parentFolderId: ref.path,
@@ -488,6 +490,7 @@ export class ImapProvider implements MailProvider {
         body: body.slice(0, maxChars),
         bodyTruncated: body.length > maxChars,
         attachments: loaded.files.map(fileMeta),
+        ...(message.bodyStructure ? {} : { structureUnreadable: true as const }),
         internetMessageHeaders:
           options?.includeHeaders && message.headers ? parseHeaders(message.headers) : undefined,
         untrustedContentNotice: UNTRUSTED_CONTENT_NOTICE,
@@ -589,7 +592,11 @@ export class ImapProvider implements MailProvider {
     const ref = this.decodeId(messageId);
     return this.session.run('move message', async (client) => {
       const destination = this.findFolder(await client.list(), destinationFolder).path;
-      await this.fetchMessage(client, ref, false);
+      const message = await this.fetchMessage(client, ref, false);
+      // Whatever is in that folder counts as a draft, which may be deleted without the rights and checks for mail
+      if (destination !== ref.path && !message.flags?.has('\\Draft') && destination === (await this.specialPath(client, 'drafts').catch(() => undefined))) {
+        throw new AppError('NOT_A_DRAFT', 'Only drafts can be moved to the drafts folder.', 400);
+      }
       return {
         oldMessageId: messageId,
         newMessageId: destination === ref.path ? messageId : await this.moveOpen(client, ref.uid, destination),
