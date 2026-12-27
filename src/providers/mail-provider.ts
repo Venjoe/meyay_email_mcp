@@ -66,6 +66,8 @@ export interface MailProvider {
   readonly providerType: AccountProviderType;
 
   healthCheck(): Promise<{ ok: boolean; detail: string }>;
+  /** Signs in to the server that sends, where that is a separate one. */
+  verifySending?(): Promise<void>;
   /** Closes open connections after the running operations, when the account is removed or changed. */
   close?(): Promise<void>;
   listFolders(): Promise<FolderInfo[]>;

@@ -6,7 +6,9 @@ import type { AdminStore } from '../db/admin-store.js';
 import type { AuditStore } from '../db/audit-store.js';
 import { createEmailMcpServer } from '../mcp/server.js';
 import type { MailService } from '../services/mail-service.js';
-import { AppError, type AccountConfig } from '../types.js';
+import type { AccountAdmin } from '../services/account-admin.js';
+import type { AccountRegistry } from '../services/account-registry.js';
+import { AppError } from '../types.js';
 import { createAdminRouter } from './admin-routes.js';
 
 export interface HttpAppOptions {
@@ -18,7 +20,8 @@ export interface HttpAppOptions {
     enabled: boolean;
     adminStore: AdminStore;
     auditStore: AuditStore;
-    listAccounts: () => AccountConfig[];
+    accounts: AccountRegistry;
+    accountAdmin: (actor: string) => AccountAdmin;
     defaultBindIp: string;
     defaultPort: number;
     defaultListenHost?: string;
@@ -67,7 +70,8 @@ export function createHttpApp(options: HttpAppOptions) {
       createAdminRouter({
         adminStore: options.admin.adminStore,
         auditStore: options.admin.auditStore,
-        listAccounts: options.admin.listAccounts,
+        accounts: options.admin.accounts,
+        accountAdmin: options.admin.accountAdmin,
         defaultBindIp: options.admin.defaultBindIp,
         defaultPort: options.admin.defaultPort,
         defaultListenHost: options.admin.defaultListenHost,

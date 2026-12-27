@@ -84,8 +84,9 @@ export class AccountStore {
     }
   }
 
-  usesCredential(key: string | undefined): boolean {
-    return key !== undefined && this.list().some((a) => 'credentialKey' in a && a.credentialKey === key);
+  /** Whether an account, other than the one named `except`, signs in with this entry of the credential store. */
+  usesCredential(key: string | undefined, except?: string): boolean {
+    return key !== undefined && this.list().some((a) => 'credentialKey' in a && a.credentialKey === key && a.alias !== except);
   }
 
   private insert(account: AccountConfig): void {
@@ -143,16 +144,22 @@ export class AccountStore {
     });
   }
 
+  /** The account with the given fields changed, not yet saved. */
+  preview(alias: string, patch: Record<string, unknown>): AccountConfig {
+    const current = this.get(alias);
+    const merged = { ...current, ...patch, alias: current.alias, provider: current.provider };
+    const next = parseAccount(Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== null)));
+    this.assertOnlyOne(next);
+    return next;
+  }
+
   /** Changes the given fields; null removes an optional one. Name and type of an account are fixed. */
   update(alias: string, patch: Record<string, unknown>): AccountConfig {
     return transaction(this.db, () => {
-      const current = this.get(alias);
-      const merged = { ...current, ...patch, alias: current.alias, provider: current.provider };
-      const next = parseAccount(Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== null)));
-      this.assertOnlyOne(next);
+      const next = this.preview(alias, patch);
       this.db
         .prepare('UPDATE accounts SET config_json = ?, revision = revision + 1, updated_at = ? WHERE alias = ?')
-        .run(JSON.stringify(next), new Date().toISOString(), current.alias);
+        .run(JSON.stringify(next), new Date().toISOString(), next.alias);
       return next;
     });
   }

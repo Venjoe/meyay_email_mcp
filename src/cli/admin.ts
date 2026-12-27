@@ -16,8 +16,8 @@ import { AuditStore } from '../db/audit-store.js';
 import { openDatabase } from '../db/database.js';
 import { loadEnvFile } from '../env.js';
 import { findExposedFiles, initHome, PATH_SETTINGS } from '../home.js';
-import { AccountAdmin, importAccounts } from '../services/account-admin.js';
-import { ALL_PERMISSION_SCOPES, type AccountConfig, type PermissionScope } from '../types.js';
+import { AccountAdmin, importAccounts, signInStep } from '../services/account-admin.js';
+import { ALL_PERMISSION_SCOPES, type PermissionScope } from '../types.js';
 
 const ACCOUNT_PROVIDERS = ['imap_password', 'gmail_oauth', 'graph_delegated_oauth', 'graph_app_cert'];
 
@@ -87,23 +87,6 @@ function accountOptions(flags: Map<string, string[]>, provider: string): Record<
     else settings[field] = value;
   }
   return settings;
-}
-
-/** How to store the sign-in of a new account. */
-function signInStep(account: AccountConfig): string {
-  const { alias, email } = account;
-  switch (account.provider) {
-    case 'imap_password':
-      return `Store its app password: imap-password --account ${alias}`;
-    case 'gmail_oauth':
-      return `Sign in: gmail-oauth login and store, both with --email ${email}, and store with --credential-key ${account.credentialKey}. See scripts/setup-gmail-notes.md.`;
-    case 'graph_delegated_oauth':
-      return `Sign in, with HOTMAIL_CLIENT_ID=${account.clientId} in .env: hotmail-oauth --email ${email} --credential-key ${account.credentialKey}`;
-    case 'graph_app_cert':
-      return account.enabled
-        ? `Put the private key of the certificate at ${account.privateKeyPath}.`
-        : `Create a certificate: m365-account cert ${alias}. Then have the app registered, and run m365-account enable ${alias} TENANT_ID CLIENT_ID. See scripts/setup-m365-app-notes.md.`;
-  }
 }
 
 function printHelp(): void {
@@ -277,15 +260,10 @@ async function main() {
       const current = accountStore.get(target);
       if (sub === 'test') {
         // Slow to load, and no other command needs it
-        const { createConnection } = await import('../providers/create.js');
-        const { provider } = createConnection(current, credentials, config);
-        try {
-          const result = await provider.healthCheck();
-          console.log(JSON.stringify({ alias: current.alias, ...result }, null, 2));
-          if (!result.ok) process.exitCode = 1;
-        } finally {
-          await provider.close?.();
-        }
+        const { createConnection, testConnection } = await import('../providers/create.js');
+        const result = await testConnection(createConnection(current, credentials, config));
+        console.log(JSON.stringify({ alias: current.alias, ...result }, null, 2));
+        if (!result.ok) process.exitCode = 1;
         return;
       }
       if (sub === 'remove') {
@@ -304,7 +282,9 @@ async function main() {
       }
       const patch = sub === 'update' ? accountOptions(flags, current.provider) : { enabled: sub === 'enable' };
       if (Object.keys(patch).length === 0) throw new Error('Give at least one setting to change.');
-      console.log(JSON.stringify(await admin.update(target, patch), null, 2));
+      const { account, passwordDeleted } = await admin.update(target, patch);
+      console.log(JSON.stringify(account, null, 2));
+      if (passwordDeleted) console.error(`Note: the app password was for the previous server and was deleted. ${signInStep(account)}`);
       return;
     }
 

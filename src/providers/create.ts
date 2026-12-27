@@ -42,3 +42,16 @@ export function createConnection(
     checkReadiness: () => tokens.checkReadiness(),
   };
 }
+
+/** Opens the mailbox, for IMAP accounts also the server that sends, and closes the connection again. */
+export async function testConnection({ provider }: Connection): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const health = await provider.healthCheck();
+    if (health.ok) await provider.verifySending?.();
+    return health;
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+  } finally {
+    await provider.close?.();
+  }
+}

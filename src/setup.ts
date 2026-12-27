@@ -11,7 +11,7 @@ import { PolicyStore } from './db/policy-store.js';
 import { loadEnvFile } from './env.js';
 import { findExposedFiles } from './home.js';
 import { createConnection } from './providers/create.js';
-import { importAccounts } from './services/account-admin.js';
+import { AccountAdmin, importAccounts } from './services/account-admin.js';
 import { AccountRegistry } from './services/account-registry.js';
 import { MailService } from './services/mail-service.js';
 
@@ -59,6 +59,9 @@ export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
     : null;
   const accounts = new AccountRegistry(accountStore, (account) => createConnection(account, credentialStore, config));
 
+  const accountAdmin = (actor: string) =>
+    new AccountAdmin({ accounts: accountStore, audit: auditStore, credentials: credentialStore, actor, lockPath: config.sqliteDbPath });
+
   const mailService = new MailService({
     accounts,
     policyStore,
@@ -82,5 +85,5 @@ export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
     rateLimiter,
   });
 
-  return { config, db, adminStore, auditStore, accounts, mailService, authenticator, cleanupTimer };
+  return { config, db, adminStore, auditStore, accounts, accountAdmin, mailService, authenticator, cleanupTimer };
 }

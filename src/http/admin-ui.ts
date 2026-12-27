@@ -266,6 +266,7 @@ export function renderAdminUiHtml(): string {
 
     <div class="tabs">
       <button class="tab active" data-tab="keys">API Keys 与权限</button>
+      <button class="tab" data-tab="accounts">邮箱账户</button>
       <button class="tab" data-tab="network">网络绑定 (Bind IP &amp; Port)</button>
       <button class="tab" data-tab="audit">审计日志</button>
       <button class="tab" data-tab="guide">使用说明</button>
@@ -298,6 +299,28 @@ export function renderAdminUiHtml(): string {
             </tr>
           </thead>
           <tbody id="keysTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Tab: Accounts -->
+    <div id="tab-accounts" class="card hidden">
+      <div class="row" style="justify-content:space-between;margin-bottom:14px;">
+        <div>
+          <h2 style="margin:0;">邮箱账户</h2>
+          <div class="muted">所有修改立即生效，无需重启服务。</div>
+        </div>
+        <div class="row">
+          <button class="btn" id="refreshAccountsBtn">刷新</button>
+          <button class="btn btn-primary" id="newAccountBtn">+ 添加账户</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>账户名 / 显示名称</th><th>邮箱</th><th>类型</th><th>状态</th><th>登录凭据</th><th>每日发信上限</th><th>操作</th></tr>
+          </thead>
+          <tbody id="accountsTbody"></tbody>
         </table>
       </div>
     </div>
@@ -404,7 +427,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
         <div class="row">
           <div class="col field">
             <label for="kfClientId">Client ID（唯一标识，如 triage-bot）</label>
-            <input id="kfClientId" type="text" required pattern="[A-Za-z0-9_.-]+">
+            <input id="kfClientId" type="text" required pattern="[A-Za-z0-9_.\\-]+">
           </div>
           <div class="col field">
             <label for="kfPreset">快速套用角色预设</label>
@@ -442,6 +465,51 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
           <button class="btn btn-primary" type="submit" id="saveKeyBtn">保存</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Account Create / Edit Modal -->
+  <div id="accountModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="accountModalTitle" style="margin:0;">添加账户</h2>
+        <button class="btn btn-sm" id="closeAccountModalBtn">关闭</button>
+      </div>
+      <div id="accountModalAlert" class="alert alert-err hidden"></div>
+      <form id="accountForm" autocomplete="off">
+        <div class="row">
+          <div class="col field">
+            <label for="afAlias">账户名（唯一标识，如 work，保存后不能改）</label>
+            <input id="afAlias" type="text" required pattern="[A-Za-z0-9_\\-]+">
+          </div>
+          <div class="col field">
+            <label for="afProvider">类型</label>
+            <select id="afProvider"></select>
+          </div>
+        </div>
+        <div id="afFields" class="row" style="align-items:flex-end;"></div>
+        <div class="field">
+          <label class="check-item" style="display:inline-flex;"><input id="afAutoCc" type="checkbox"><span>发信时自动抄送给自己</span></label>
+        </div>
+        <div id="afServerNote" class="muted hidden">修改 IMAP 或 SMTP 服务器后，已保存的应用专用密码会被删除，需要重新保存。</div>
+        <div class="row" style="justify-content:flex-end;margin-top:16px;">
+          <button class="btn" type="button" id="cancelAccountModalBtn">取消</button>
+          <button class="btn btn-primary" type="submit">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Sign-in Instructions Modal -->
+  <div id="signInModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="signInTitle" style="margin:0;">保存登录凭据</h2>
+        <button class="btn btn-sm" id="closeSignInModalBtn">关闭</button>
+      </div>
+      <p>登录凭据需要在服务器的终端里保存，网页不接收密码。请按下面的说明运行命令：</p>
+      <pre id="signInOut"></pre>
+      <p>用 npm 安装时，在命令前加 <code>meyay-email-mcp</code>；用 Docker 时加 <code>docker compose exec meyay-email-mcp meyay-email-mcp</code>。Microsoft 365 和 Gmail 有个别步骤在别的电脑上运行，以说明文件为准。完成后回到这里点「测试」。</p>
     </div>
   </div>
 
@@ -505,6 +573,8 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     meta: { scopes: [], accounts: [], presets: {} },
     keys: [],
     editingClientId: null,
+    accounts: [],
+    editingAccount: null,
     network: { bindIp: '127.0.0.1', port: 3840, listenHost: '0.0.0.0' },
   };
 
@@ -569,16 +639,19 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
   }
 
   async function loadAll() {
-    const [meta, keysRes, netRes] = await Promise.all([
+    const [meta, accountsRes, keysRes, netRes] = await Promise.all([
       api('/meta'),
+      api('/accounts'),
       api('/keys'),
       api('/network'),
     ]);
     state.meta = meta;
+    state.accounts = accountsRes.accounts;
     state.keys = keysRes.keys;
     state.network = netRes.settings;
     renderPresetOptions();
     renderKeys();
+    renderAccounts();
     renderNetwork();
     await loadAudit();
   }
@@ -647,6 +720,104 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
         '</div></td>' +
       '</tr>';
     }).join('');
+  }
+
+  const PROVIDERS = {
+    imap_password: 'IMAP / SMTP（应用专用密码）',
+    gmail_oauth: 'Gmail',
+    graph_delegated_oauth: 'Outlook.com / Hotmail（个人）',
+    graph_app_cert: 'Microsoft 365（证书）',
+  };
+  // [setting, label, placeholder or default, required]
+  const COMMON_FIELDS = [
+    ['email', '邮箱地址', 'you@example.com', true],
+    ['displayName', '显示名称（留空则用邮箱地址）', '', false],
+    ['dailySendLimit', '每日发信上限', '20', false],
+  ];
+  const ACCOUNT_FIELDS = {
+    imap_password: [
+      ['imapHost', 'IMAP 服务器', 'imap.example.com', true],
+      ['imapPort', 'IMAP 端口', '993', false],
+      ['smtpHost', 'SMTP 服务器', 'smtp.example.com', true],
+      ['smtpPort', 'SMTP 端口', '465', false],
+      ['trustedAuthservId', '可信的收信服务器名（可选，用于白名单保护）', '', false],
+    ],
+    gmail_oauth: [],
+    graph_delegated_oauth: [['clientId', '应用程序（客户端）ID', '', true]],
+    graph_app_cert: [
+      ['tenantId', '租户 ID（可稍后由命令填写）', '', false],
+      ['clientId', '应用程序（客户端）ID（可稍后由命令填写）', '', false],
+    ],
+  };
+  const NUMBER_FIELDS = ['dailySendLimit', 'imapPort', 'smtpPort'];
+
+  function renderAccounts() {
+    const tbody = $('accountsTbody');
+    if (state.accounts.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="muted">还没有账户，点击右上角「+ 添加账户」。</td></tr>';
+      return;
+    }
+    tbody.innerHTML = state.accounts.map(({ account: a, signIn }) => {
+      const button = (act, label, cls = '') =>
+        '<button class="btn btn-sm ' + cls + '" data-act="' + act + '" data-id="' + esc(a.alias) + '">' + label + '</button>';
+      return '<tr>' +
+        '<td><strong>' + esc(a.alias) + '</strong><br><span class="muted">' + esc(a.displayName) + '</span></td>' +
+        '<td>' + esc(a.email) + '</td>' +
+        '<td class="muted">' + esc(PROVIDERS[a.provider] || a.provider) + '</td>' +
+        '<td>' + (a.enabled ? '<span class="badge badge-ok">启用中</span>' : '<span class="badge badge-danger">已停用</span>') + '</td>' +
+        '<td>' + (signIn.ok ? '<span class="badge badge-ok">已保存</span>' : '<span class="badge badge-warn" title="' + esc(signIn.detail) + '">未保存</span>') + '</td>' +
+        '<td class="muted">' + esc(a.dailySendLimit) + '</td>' +
+        '<td><div class="row" style="gap:5px;">' +
+          button('test', '测试') +
+          button('edit', '编辑') +
+          button('signin', '登录凭据') +
+          button('toggle', a.enabled ? '停用' : '启用') +
+          button('del', '删除', 'btn-danger') +
+        '</div></td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  /** What the form shows for a setting. PENDING stands for an ID that is not known yet. */
+  function accountValue(account, field) {
+    const value = account ? account[field] : undefined;
+    return value === undefined || value === 'PENDING' ? '' : String(value);
+  }
+
+  function renderAccountFields() {
+    const provider = $('afProvider').value;
+    const account = state.editingAccount && state.editingAccount.account;
+    // What was typed stays when the type changes
+    const typed = Object.fromEntries(Array.from($('afFields').querySelectorAll('input'), (el) => [el.dataset.field, el.value]));
+    $('afFields').innerHTML = [...COMMON_FIELDS, ...ACCOUNT_FIELDS[provider]].map(([field, label, hint, required]) =>
+      '<div class="col field"><label for="af-' + field + '">' + esc(label) + '</label>' +
+      '<input id="af-' + field + '" data-field="' + field + '" type="' + (NUMBER_FIELDS.includes(field) ? 'number' : 'text') + '"' +
+      ' placeholder="' + esc(hint) + '" value="' + esc(account ? accountValue(account, field) : typed[field] || '') + '"' +
+      (required ? ' required' : '') + '></div>'
+    ).join('');
+    if (account && provider === 'imap_password') show($('afServerNote'));
+    else hide($('afServerNote'));
+  }
+
+  function openAccountModal(entry = null) {
+    hide($('accountModalAlert'));
+    state.editingAccount = entry;
+    $('accountModalTitle').textContent = entry ? ('编辑账户：' + entry.account.alias) : '添加账户';
+    $('afAlias').value = entry ? entry.account.alias : '';
+    $('afAlias').disabled = Boolean(entry);
+    $('afProvider').innerHTML = Object.entries(PROVIDERS).map(([id, label]) => '<option value="' + id + '">' + esc(label) + '</option>').join('');
+    $('afProvider').value = entry ? entry.account.provider : 'imap_password';
+    $('afProvider').disabled = Boolean(entry);
+    $('afAutoCc').checked = entry ? entry.account.autoCcSelf : true;
+    $('afFields').innerHTML = '';
+    renderAccountFields();
+    show($('accountModal'));
+  }
+
+  function openSignInModal(alias, step) {
+    $('signInTitle').textContent = '保存登录凭据：' + alias;
+    $('signInOut').textContent = step;
+    show($('signInModal'));
   }
 
   function renderNetwork() {
@@ -831,7 +1002,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
       document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
       btn.classList.add('active');
       const target = btn.dataset.tab;
-      ['keys', 'network', 'audit', 'guide'].forEach((name) => {
+      ['keys', 'accounts', 'network', 'audit', 'guide'].forEach((name) => {
         if (name === target) show($('tab-' + name));
         else hide($('tab-' + name));
       });
@@ -840,6 +1011,88 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
   });
 
   $('refreshKeysBtn').addEventListener('click', () => loadAll().catch((e) => flash(e.message, 'err')));
+  $('refreshAccountsBtn').addEventListener('click', () => loadAll().catch((e) => flash(e.message, 'err')));
+  $('newAccountBtn').addEventListener('click', () => openAccountModal());
+  $('closeAccountModalBtn').addEventListener('click', () => hide($('accountModal')));
+  $('cancelAccountModalBtn').addEventListener('click', () => hide($('accountModal')));
+  $('closeSignInModalBtn').addEventListener('click', () => hide($('signInModal')));
+  $('afProvider').addEventListener('change', renderAccountFields);
+
+  $('accountForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    hide($('accountModalAlert'));
+    const entry = state.editingAccount;
+    const account = entry && entry.account;
+    const settings = {};
+    for (const el of $('afFields').querySelectorAll('input')) {
+      const field = el.dataset.field;
+      const value = el.value.trim();
+      // Only changes are sent. Clearing a setting brings back its default
+      if (value === accountValue(account, field)) continue;
+      settings[field] = value === '' ? (field === 'displayName' ? $('af-email').value.trim() : null) : NUMBER_FIELDS.includes(field) ? Number(value) : value;
+    }
+    const autoCcSelf = $('afAutoCc').checked;
+    if (!account || account.autoCcSelf !== autoCcSelf) settings.autoCcSelf = autoCcSelf;
+    try {
+      if (account && Object.keys(settings).length === 0) {
+        hide($('accountModal'));
+        return;
+      }
+      const alias = account ? account.alias : $('afAlias').value.trim();
+      const res = account
+        ? await api('/accounts/' + encodeURIComponent(alias), { method: 'PATCH', body: JSON.stringify({ version: entry.version, settings }) })
+        : await api('/accounts', { method: 'POST', body: JSON.stringify({ alias, provider: $('afProvider').value, settings }) });
+      hide($('accountModal'));
+      await loadAll();
+      if (!account || res.passwordDeleted) openSignInModal(alias, res.signInStep);
+      flash(account ? '账户已更新并立即生效。' : '已添加账户：' + alias);
+    } catch (err) {
+      $('accountModalAlert').textContent = err.message;
+      show($('accountModalAlert'));
+    }
+  });
+
+  $('accountsTbody').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    const alias = btn.dataset.id;
+    const entry = state.accounts.find((a) => a.account.alias === alias);
+    if (!entry) return;
+    const path = '/accounts/' + encodeURIComponent(alias);
+    try {
+      if (act === 'edit') {
+        openAccountModal(entry);
+      } else if (act === 'signin') {
+        openSignInModal(alias, entry.signInStep);
+      } else if (act === 'test') {
+        btn.disabled = true;
+        btn.textContent = '测试中…';
+        try {
+          const res = await api(path + '/test', { method: 'POST' });
+          flash(res.ok ? alias + '：连接成功。' : alias + '：连接失败。' + res.detail, res.ok ? 'ok' : 'err');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '测试';
+        }
+      } else if (act === 'toggle') {
+        const enabled = !entry.account.enabled;
+        await api(path, { method: 'PATCH', body: JSON.stringify({ version: entry.version, settings: { enabled } }) });
+        await loadAll();
+        flash((enabled ? '已启用 ' : '已停用 ') + alias);
+      } else if (act === 'del') {
+        if (!confirm('确认删除账户 "' + alias + '"（' + entry.account.email + '）？\\n\\n它保存的登录凭据、黑白名单规则和未发送草稿的记录会一并删除，指定了它的 API Key 将失去访问权。邮箱里的邮件不受影响。此操作不可撤销。')) return;
+        const res = await api(path + '?version=' + encodeURIComponent(entry.version), { method: 'DELETE' });
+        await loadAll();
+        if (res.credential === 'not_deleted') flash('已删除账户 ' + alias + '，但它保存的登录凭据没能删除，请到邮箱服务商处撤销。', 'warn');
+        else flash('已删除账户：' + alias);
+      }
+    } catch (err) {
+      flash(err.message, 'err');
+      if (err.code === 'ACCOUNT_CHANGED' || err.code === 'ACCOUNT_NOT_FOUND') loadAll().catch(() => {});
+    }
+  });
+
   $('refreshAuditBtn').addEventListener('click', () => loadAudit().catch((e) => flash(e.message, 'err')));
   $('newKeyBtn').addEventListener('click', () => openKeyModal(null));
   $('closeKeyModalBtn').addEventListener('click', () => hide($('keyModal')));

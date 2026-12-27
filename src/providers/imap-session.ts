@@ -34,6 +34,7 @@ export interface MailSession {
   run<T>(operation: string, task: (client: ImapClient) => Promise<T>, options?: { retry?: boolean }): Promise<T>;
   /** Throws SEND_RESULT_UNKNOWN when the message may or may not have been accepted. */
   send(envelope: SmtpEnvelope, message: string): Promise<{ rejectedRecipients: string[] }>;
+  verifySending?(): Promise<void>;
   /** Closes the connection once all operations are done. */
   close?(): Promise<void>;
 }
@@ -251,10 +252,20 @@ export class ImapSession implements MailSession {
     await done;
   }
 
+  async verifySending(): Promise<void> {
+    try {
+      await this.withSmtp(await this.password(), async () => {});
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      const { code, responseCode } = err as { code?: string; responseCode?: number };
+      throw new AppError('SMTP_ERROR', `Signing in to ${this.account.smtpHost} failed: ${responseCode ?? code ?? 'no connection'}.`, 502);
+    }
+  }
+
   /** Signs in to both servers once, to check a password before it is stored. */
   async verify(): Promise<void> {
     await this.run('login', (client) => client.noop());
     await this.client?.logout().catch(() => {});
-    await this.withSmtp(await this.password(), async () => {});
+    await this.verifySending();
   }
 }

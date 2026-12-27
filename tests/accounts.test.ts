@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import express from 'express';
 import { EncryptedCredentialStore } from '../src/auth/crypto-store.js';
 import { withFileLock } from '../src/auth/file-lock.js';
 import { AccountStore } from '../src/db/account-store.js';
@@ -16,6 +17,7 @@ import type { MailProvider } from '../src/providers/mail-provider.js';
 import { AccountAdmin } from '../src/services/account-admin.js';
 import { AccountRegistry } from '../src/services/account-registry.js';
 import { MailService } from '../src/services/mail-service.js';
+import { createAdminRouter } from '../src/http/admin-routes.js';
 import type { AccountConfig, ClientPrincipal } from '../src/types.js';
 
 const MASTER_KEY = Buffer.alloc(32, 7).toString('base64');
@@ -89,7 +91,7 @@ test('accounts are checked before they are saved', async (t) => {
   admin.add(gmail('b', { email: 'a@x.test', enabled: false }));
   await assert.rejects(admin.update('b', { enabled: true }), code('DUPLICATE_ACCOUNT'));
   await assert.rejects(admin.update('a', { dailySendLimit: 0 }), code('INVALID_ACCOUNT'));
-  assert.equal((await admin.update('a', { alias: 'z', provider: 'imap_password', displayName: 'New' })).alias, 'a');
+  assert.equal((await admin.update('a', { alias: 'z', provider: 'imap_password', displayName: 'New' })).account.alias, 'a');
   assert.equal(store.get('a').displayName, 'New');
 
   const outlook = admin.add({ alias: 'o', provider: 'graph_delegated_oauth', email: 'o@x.test', clientId: 'c' });
@@ -265,4 +267,80 @@ test('the CLI manages accounts, and imports the old files before any change', (t
   assert.equal(JSON.parse(run('remove', 'yahoo', '--yes').stdout).credential, 'none');
   assert.deepEqual(new AdminStore(db).getApiKeyByClientId('legacy')!.accounts, ['old']);
   assert.deepEqual(JSON.parse(run('list', '--json').stdout).map((a: AccountConfig) => a.alias), ['old']);
+});
+
+test('the web console manages accounts, and never sends an app password to another server', async (t) => {
+  const { db, store, audit, credentials, dbPath } = setup(t);
+  const adminStore = new AdminStore(db);
+  adminStore.setAdminPassword('admin', 'LongEnough#1', { mustChangePassword: false, revokeSessions: false });
+  const tested: string[] = [];
+  const accounts = new AccountRegistry(store, (account) => ({
+    provider: {
+      healthCheck: async () => ({ ok: true, detail: 'opened' }),
+      verifySending: async () => { throw new Error('no sending'); },
+      close: async () => void tested.push(account.alias),
+    } as unknown as MailProvider,
+    checkReadiness: () => ({ ok: credentials.has('credentialKey' in account ? account.credentialKey! : ''), detail: '' }),
+  }));
+  const app = express().use(express.json()).use('/admin', createAdminRouter({
+    adminStore, auditStore: audit, accounts, defaultBindIp: '127.0.0.1', defaultPort: 1, sessionTtlHours: 1,
+    accountAdmin: (actor) => new AccountAdmin({ accounts: store, audit, credentials, actor, lockPath: dbPath }),
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await new Promise((resolve) => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/admin/api`;
+  let headers: Record<string, string> = { 'Content-Type': 'application/json', connection: 'close' };
+  const call = async (method: string, url: string, body?: object) => {
+    const res = await fetch(base + url, { method, headers, body: body && JSON.stringify(body) });
+    return { status: res.status, cookie: res.headers.get('set-cookie'), ...((await res.json()) as Record<string, any>) } as Record<string, any>;
+  };
+  assert.equal((await call('GET', '/accounts')).status, 401);
+  const login = await call('POST', '/auth/login', { username: 'admin', password: 'LongEnough#1' });
+  headers = { ...headers, Cookie: login.cookie.split(';')[0] };
+  const imap = { email: 'me@x.test', imapHost: 'imap.x.test', smtpHost: 'smtp.x.test' };
+  assert.equal((await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap })).status, 403);
+  headers = { ...headers, 'X-CSRF-Token': login.csrfToken };
+
+  const added = await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap });
+  assert.deepEqual([added.status, added.account.credentialKey], [201, 'work']);
+  assert.match(added.signInStep, /imap-password --account work/);
+  const entry = async () => (await call('GET', '/accounts')).accounts.find((a: any) => a.account.alias === 'work');
+  assert.equal((await entry()).signIn.ok, false);
+  await credentials.set('work', { password: 'secret', accountHint: 'me@x.test', updatedAt: '' });
+  assert.equal((await entry()).signIn.ok, true);
+  assert.doesNotMatch(JSON.stringify(await call('GET', '/accounts')), /secret/);
+
+  // Settings that would lead to another sign-in or file of the server
+  for (const settings of [{ credentialKey: 'other' }, { privateKeyPath: '/etc/passwd' }, { alias: 'x' }, { nonsense: 1 }]) {
+    assert.equal((await call('PATCH', '/accounts/work', { version: (await entry()).version, settings })).status, 400);
+    assert.equal((await call('POST', '/accounts', { alias: 'new', provider: 'imap_password', settings: { ...imap, ...settings } })).status, 400);
+  }
+
+  const { version } = await entry();
+  const renamed = await call('PATCH', '/accounts/work', { version, settings: { displayName: 'Me', dailySendLimit: 5 } });
+  assert.deepEqual([renamed.status, renamed.passwordDeleted, renamed.account.dailySendLimit], [200, false, 5]);
+  // From a page that was loaded before
+  assert.equal((await call('PATCH', '/accounts/work', { version, settings: { enabled: false } })).code, 'ACCOUNT_CHANGED');
+  assert.equal((await call('DELETE', `/accounts/work?version=${encodeURIComponent(version)}`)).code, 'ACCOUNT_CHANGED');
+  assert.equal((await call('DELETE', '/accounts/work')).code, 'ACCOUNT_CHANGED');
+
+  // A change that is refused keeps the password
+  const invalid = await call('PATCH', '/accounts/work', { version: (await entry()).version, settings: { imapHost: 'evil.test', imapPort: 0 } });
+  assert.deepEqual([invalid.status, credentials.has('work')], [400, true]);
+  const moved = await call('PATCH', '/accounts/work', { version: (await entry()).version, settings: { smtpHost: 'evil.test' } });
+  assert.deepEqual([moved.status, moved.passwordDeleted, credentials.has('work')], [200, true, false]);
+
+  tested.length = 0;
+  assert.deepEqual(await call('POST', '/accounts/work/test'), { status: 200, cookie: null, ok: false, detail: 'no sending' });
+  assert.deepEqual(tested, ['work']);
+  assert.equal((await call('POST', '/accounts/none/test')).status, 404);
+
+  await credentials.set('work', { password: 'secret', accountHint: 'me@x.test', updatedAt: '' });
+  const removed = await call('DELETE', `/accounts/work?version=${encodeURIComponent((await entry()).version)}`);
+  assert.deepEqual([removed.status, removed.credential, store.list().length], [200, 'deleted', 0]);
+  // Left behind, for example when the file was locked
+  await credentials.set('work', { password: 'secret', accountHint: 'me@x.test', updatedAt: '' });
+  assert.equal((await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap })).code, 'CREDENTIAL_KEY_IN_USE');
+  assert.ok(audit.list({ account: 'admin', limit: 20 }).every((log) => log.clientId === 'web:admin'));
 });

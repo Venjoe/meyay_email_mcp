@@ -3,7 +3,10 @@ import { z } from 'zod';
 import { ROLE_PRESETS, normalizeClientIp } from '../auth/password.js';
 import type { AdminSessionRecord, AdminStore } from '../db/admin-store.js';
 import type { AuditStore } from '../db/audit-store.js';
-import { ALL_PERMISSION_SCOPES, AppError, type AccountConfig } from '../types.js';
+import { accountFields } from '../config.js';
+import { signInStep, type AccountAdmin } from '../services/account-admin.js';
+import type { AccountRegistry } from '../services/account-registry.js';
+import { ALL_PERMISSION_SCOPES, AppError } from '../types.js';
 import { renderAdminUiHtml } from './admin-ui.js';
 
 const SESSION_COOKIE = 'emcp_admin_session';
@@ -16,7 +19,8 @@ interface LoginLockout {
 export interface AdminRouterOptions {
   adminStore: AdminStore;
   auditStore: AuditStore;
-  listAccounts: () => AccountConfig[];
+  accounts: AccountRegistry;
+  accountAdmin: (actor: string) => AccountAdmin;
   defaultBindIp: string;
   defaultPort: number;
   defaultListenHost?: string;
@@ -82,6 +86,20 @@ const updateKeySchema = z.object({
   rateLimitPerMin: z.number().int().positive().max(10000).nullable().optional(),
 });
 
+/** Settings that name files and stored sign-ins of the server, which only the CLI can change. */
+const CLI_ONLY_SETTINGS = ['credentialKey', 'privateKeyPath', 'certThumbprint', 'scopes'];
+
+const accountSettingsSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]));
+const createAccountSchema = z.object({ alias: z.string().min(1), provider: z.string(), settings: accountSettingsSchema });
+const updateAccountSchema = z.object({ version: z.string(), settings: accountSettingsSchema });
+
+function assertAccountSettings(provider: string, settings: Record<string, unknown>): void {
+  const allowed = accountFields(provider)?.filter((field) => !['alias', 'provider', ...CLI_ONLY_SETTINGS].includes(field));
+  if (!allowed) throw new AppError('INVALID_ACCOUNT', `Unknown account type '${provider}'.`, 400);
+  const other = Object.keys(settings).find((field) => !allowed.includes(field));
+  if (other) throw new AppError('INVALID_ACCOUNT', `'${other}' cannot be set here.`, 400);
+}
+
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: z.string().min(8),
@@ -92,6 +110,12 @@ const networkSchema = z.object({
   port: z.number().int().min(1).max(65535).optional(),
   listenHost: z.string().min(1).optional(),
 });
+
+function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
+  const parsed = schema.safeParse(body);
+  if (parsed.success) return parsed.data;
+  throw new AppError('INVALID_INPUT', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '), 400);
+}
 
 export function createAdminRouter(options: AdminRouterOptions) {
   const router = express.Router();
@@ -294,7 +318,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   /** A form that was opened earlier can still name an account that was removed since. */
   const unknownAccount = (accounts: string[], current: string[] = []): string | undefined => {
-    const known = new Set(['*', ...options.listAccounts().map((a) => a.alias), ...current].map((a) => a.toLowerCase()));
+    const known = new Set(['*', ...options.accounts.list().map((a) => a.alias), ...current].map((a) => a.toLowerCase()));
     return accounts.find((a) => !known.has(a.trim().toLowerCase()));
   };
   const refuseUnknownAccount = (res: Response, alias: string) =>
@@ -305,7 +329,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.get('/api/meta', requireSession(false), (_req: AuthedRequest, res: Response) => {
     res.json({
       scopes: ALL_PERMISSION_SCOPES,
-      accounts: options.listAccounts().map((a) => ({
+      accounts: options.accounts.list().map((a) => ({
         alias: a.alias,
         email: a.email,
         displayName: a.displayName,
@@ -313,6 +337,44 @@ export function createAdminRouter(options: AdminRouterOptions) {
       })),
       presets: ROLE_PRESETS,
     });
+  });
+
+  // ---- Accounts ----
+
+  router.get('/api/accounts', requireSession(false), (_req: AuthedRequest, res: Response) => {
+    const accounts = options.accounts.describe().map((entry) => ({ ...entry, signInStep: signInStep(entry.account) }));
+    res.json({ accounts });
+  });
+
+  router.post('/api/accounts', requireSession(false), (req: AuthedRequest, res: Response) => {
+    const { alias, provider, settings } = parseBody(createAccountSchema, req.body);
+    assertAccountSettings(provider, settings);
+    const account = options.accountAdmin(`web:${req.adminSession!.username}`).add({ ...settings, alias, provider });
+    res.status(201).json({ account, signInStep: signInStep(account) });
+  });
+
+  router.patch('/api/accounts/:alias', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const alias = String(req.params.alias);
+    const { version, settings } = parseBody(updateAccountSchema, req.body);
+    const provider = options.accounts.list().find((a) => a.alias === alias)?.provider;
+    if (!provider) throw new AppError('ACCOUNT_NOT_FOUND', `There is no account '${alias}'.`, 404);
+    assertAccountSettings(provider, settings);
+    const { account, passwordDeleted } = await options
+      .accountAdmin(`web:${req.adminSession!.username}`)
+      .update(alias, settings, version);
+    res.json({ account, passwordDeleted, signInStep: signInStep(account) });
+  });
+
+  router.delete('/api/accounts/:alias', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    const version = typeof req.query.version === 'string' ? req.query.version : '';
+    const { account, apiKeys, credential } = await options
+      .accountAdmin(`web:${req.adminSession!.username}`)
+      .remove(String(req.params.alias), version);
+    res.json({ removed: account.alias, apiKeys, credential });
+  });
+
+  router.post('/api/accounts/:alias/test', requireSession(false), async (req: AuthedRequest, res: Response) => {
+    res.json(await options.accounts.test(String(req.params.alias)));
   });
 
   // ---- API Key CRUD ----

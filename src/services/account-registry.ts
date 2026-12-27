@@ -1,5 +1,5 @@
 import type { AccountStore } from '../db/account-store.js';
-import type { Connection } from '../providers/create.js';
+import { testConnection, type Connection } from '../providers/create.js';
 import type { MailProvider } from '../providers/mail-provider.js';
 import type { AccountConfig } from '../types.js';
 
@@ -40,6 +40,20 @@ export class AccountRegistry implements AccountSource {
 
   provider(alias: string): MailProvider | undefined {
     return this.connections.get(alias.toLowerCase())?.provider;
+  }
+
+  /** All accounts, also disabled ones, for people who manage them. */
+  describe() {
+    return this.store.listStored().map(({ config, version }) => ({
+      account: config,
+      version,
+      signIn: this.connect(config).checkReadiness(),
+    }));
+  }
+
+  /** Signs in anew, so the result does not depend on an open connection or an earlier failure. */
+  test(alias: string): Promise<{ ok: boolean; detail: string }> {
+    return testConnection(this.connect(this.store.get(alias)));
   }
 
   /** The enabled accounts, and whether their sign-in is stored. */

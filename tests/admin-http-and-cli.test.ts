@@ -7,18 +7,23 @@ import path from 'node:path';
 import test from 'node:test';
 import { RateLimiter } from '../src/auth/rate-limiter.js';
 import { RbacAuthenticator } from '../src/auth/rbac.js';
+import { AccountStore } from '../src/db/account-store.js';
 import { AdminStore } from '../src/db/admin-store.js';
 import { AuditStore } from '../src/db/audit-store.js';
 import { openDatabase } from '../src/db/database.js';
 import { DraftStore } from '../src/db/draft-store.js';
 import { PolicyStore } from '../src/db/policy-store.js';
 import { createHttpApp } from '../src/http/app.js';
+import type { MailProvider } from '../src/providers/mail-provider.js';
+import { AccountRegistry } from '../src/services/account-registry.js';
 import { MailService } from '../src/services/mail-service.js';
 
 test('Web admin forces password change on first login, manages live keys, and enforces rate limit on /mcp', async () => {
   const db = openDatabase(':memory:');
   const adminStore = new AdminStore(db);
   const auditStore = new AuditStore(db);
+  const accountStore = new AccountStore(db);
+  accountStore.add({ alias: 'work', email: 'owner@work.example', displayName: 'Owner', provider: 'gmail_oauth', credentialKey: 'work' });
 
   const authenticator = new RbacAuthenticator([], {
     adminStore,
@@ -44,21 +49,8 @@ test('Web admin forces password change on first login, manages live keys, and en
       enabled: true,
       adminStore,
       auditStore,
-      listAccounts: () => [
-        {
-          alias: 'work',
-          email: 'owner@work.example',
-          displayName: 'Owner',
-          provider: 'graph_app_cert',
-          tenantId: 't',
-          clientId: 'c',
-          certThumbprint: 'th',
-          privateKeyPath: '/dev/null',
-          autoCcSelf: true,
-          dailySendLimit: 10,
-          enabled: true,
-        },
-      ],
+      accounts: new AccountRegistry(accountStore, () => ({ provider: {} as MailProvider, checkReadiness: () => ({ ok: true, detail: '' }) })),
+      accountAdmin: () => assert.fail(),
       defaultBindIp: '127.0.0.1',
       defaultPort: 3840,
       defaultListenHost: '0.0.0.0',
