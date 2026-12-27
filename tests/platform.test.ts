@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createPrivateKey, X509Certificate } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -394,6 +394,8 @@ test('m365-account.mjs keeps the private key encrypted, and moves those of earli
   const importPem = (pem: string) => start('scripts/m365-account.mjs', ['import', 'work'], pem);
   assert.match(importPem(first.privateKey! + renewed).stderr, /do not match/);
   assert.match(importPem(created.stdout).stderr, /one private key/);
+  const ecKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  assert.match(importPem(`${ecKey}${renewed}`).stderr, /RSA/);
   assert.equal(importPem(`Bag Attributes\n${first.privateKey}${renewed}${created.stdout}`).stdout, created.stdout);
   assert.equal(run('enable', 'work', tenant, client).status, 0);
   assert.equal(account().certThumbprint, thumbprint);
@@ -417,11 +419,15 @@ test('m365-account.mjs keeps the private key encrypted, and moves those of earli
   db.close();
   const moved = cli('list');
   assert.equal(moved.stderr.match(/"private_key_moved"/g)?.length, 3, moved.stderr);
-  assert.doesNotMatch(cli('list').stderr, /private_key/);
+  assert.doesNotMatch(cli('list').stderr, /private_key_moved/);
   for (const alias of ['used', 'bare', 'new']) {
     assert.deepEqual([account(alias).credentialKey, account(alias).privateKeyPath], [`cert:${alias}`, undefined]);
   }
+  // Perhaps the folder is only not visible, so giving up the key takes a decision
   assert.equal(account('lost').privateKeyPath, './certs/lost.key.pem');
+  assert.match(run('cert', 'lost').stderr, /was not moved/);
+  assert.match(run('cert', 'lost', '--renew').stdout, /BEGIN CERTIFICATE/);
+  assert.equal(account('lost').credentialKey, 'cert:lost');
   const [used, bare, fresh] = [await stored('used'), await stored('bare'), await stored('new')];
   assert.deepEqual([used!.certificate, bare!.certificate, fresh!.privateKey], [created.stdout, undefined, undefined]);
   assert.equal(bare!.privateKey, first.privateKey);

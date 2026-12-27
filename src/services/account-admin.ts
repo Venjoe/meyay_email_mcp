@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCertificate, readCertificatePair, thumbprint, type CertificatePair } from '../auth/certificate.js';
-import type { EncryptedCredentialStore } from '../auth/crypto-store.js';
+import type { EncryptedCredentialStore, StoredCredential } from '../auth/crypto-store.js';
 import { withFileLock } from '../auth/file-lock.js';
 import type { AccountStore, RemovedAccount } from '../db/account-store.js';
 import type { AuditStore } from '../db/audit-store.js';
@@ -60,11 +60,7 @@ export async function movePrivateKeys(accounts: AccountStore, credentials: Encry
     };
     try {
       const isPending = account.certThumbprint === PENDING;
-      if (!fs.existsSync(file)) {
-        // Such an account never had a key. For all others, /health names the missing file
-        if (isPending) finish();
-        continue;
-      }
+      if (!fs.existsSync(file)) throw new Error('The file is missing. m365-account cert --renew creates a new certificate.');
       if (!credentials) throw new Error('CREDENTIALS_MASTER_KEY is not configured.');
       const privateKey = fs.readFileSync(file, 'utf8');
       const certificateFile = file.replace(/\.key\.pem$/, '.crt.pem');
@@ -200,7 +196,11 @@ export class AccountAdmin {
           if (this.accounts.usesCredential(before.credentialKey, before.alias)) {
             throw new AppError('CREDENTIAL_SHARED', 'Another account uses the same app password, so the mail server cannot be changed.', 409);
           }
-          passwordDeleted = (await this.credentials?.delete(before.credentialKey)) ?? false;
+          if (this.credentials) {
+            const { deleted, result } = await this.credentials.deleteThen(before.credentialKey, () => this.accounts.update(alias, patch));
+            passwordDeleted = deleted;
+            return result;
+          }
         }
         return this.accounts.update(alias, patch);
       },
@@ -210,20 +210,33 @@ export class AccountAdmin {
     return { account, passwordDeleted };
   }
 
-  private certificateEntry(alias: string): { credentials: EncryptedCredentialStore; key: string; assertSame: () => void } {
-    const { id, config } = this.accounts.getStored(alias);
+  /** `replace` gives up a private key file that is missing. */
+  private certificateEntry(alias: string, replace = false): { credentials: EncryptedCredentialStore; key: string; assertSame: () => void } {
+    const { id, config: found } = this.accounts.getStored(alias);
+    let config = found;
     if (config.provider !== 'graph_app_cert') {
       throw new AppError('INVALID_ACCOUNT', `'${config.alias}' is not a graph_app_cert account.`, 400);
     }
     if (!this.credentials) throw new AppError('MISSING_MASTER_KEY', 'CREDENTIALS_MASTER_KEY is required.', 400);
     if (!config.credentialKey) {
-      throw new AppError('PRIVATE_KEY_NOT_MOVED', `The private key of '${config.alias}' is still in ${config.privateKeyPath}. See the message above.`, 409);
+      const file = config.privateKeyPath ?? '';
+      if (!replace || fs.existsSync(path.resolve(file))) {
+        throw new AppError('PRIVATE_KEY_NOT_MOVED', `The private key of '${config.alias}' was not moved from ${file}. See the message above.`, 409);
+      }
+      config = this.accounts.update(alias, { credentialKey: certificateKey(config.alias), privateKeyPath: null }) as typeof config;
     }
     const assertSame = () => {
       if (this.accounts.getStored(alias).id === id) return;
       throw new AppError('ACCOUNT_CHANGED', `'${config.alias}' was replaced by another account. Nothing was done.`, 409);
     };
-    return { credentials: this.credentials, key: config.credentialKey, assertSame };
+    return { credentials: this.credentials, key: config.credentialKey!, assertSame };
+  }
+
+  /** Makes the certificate that the account has switched to the only one. */
+  private settle(alias: string, entry: StoredCredential | null): StoredCredential | null {
+    const account = this.accounts.get(alias);
+    if (!entry?.next || !('certThumbprint' in account) || thumbprint(entry.next.certificate) !== account.certThumbprint) return entry;
+    return { ...entry.next, updatedAt: new Date().toISOString() };
   }
 
   /**
@@ -231,9 +244,10 @@ export class AccountAdmin {
    * A new one waits for enableCertificate(), so that the account goes on working with the old one.
    */
   async prepareCertificate(alias: string, options: { days: number; renew?: boolean; pair?: CertificatePair }): Promise<string> {
-    const { credentials, key, assertSame } = this.certificateEntry(alias);
-    return credentials.update(key, async (current) => {
+    const { credentials, key, assertSame } = this.certificateEntry(alias, options.renew || options.pair !== undefined);
+    return credentials.update(key, async (stored) => {
       assertSame();
+      const current = this.settle(alias, stored);
       if (!options.pair) {
         if (current?.next) return { result: current.next.certificate };
         if (current?.certificate && !options.renew) return { result: current.certificate };
@@ -246,19 +260,23 @@ export class AccountAdmin {
     });
   }
 
-  /** Switches to the certificate of prepareCertificate(), after it was registered for this app. */
+  /**
+   * Switches to the certificate of prepareCertificate(), after it was registered for this app. The old one is
+   * deleted last: whatever fails before, the account can sign in with the one that its thumbprint names.
+   */
   async enableCertificate(alias: string, ids: { tenantId: string; clientId: string }): Promise<AccountConfig> {
     const { credentials, key, assertSame } = this.certificateEntry(alias);
-    // Refuses what update() would refuse before the old key is gone
-    this.accounts.preview(alias, { ...ids, enabled: true });
-    const certThumbprint = await credentials.update(key, async (current) => {
+    const stored = await credentials.get(key);
+    const certificate = stored?.next?.certificate ?? stored?.certificate;
+    if (!certificate) throw new AppError('MISSING_CERT_KEY', `There is no certificate for '${alias}'; run 'cert ${alias}' first.`, 409);
+    assertSame();
+    const { account } = await this.update(alias, { ...ids, certThumbprint: thumbprint(certificate), enabled: true });
+    await credentials.update(key, async (current) => {
       assertSame();
-      const pair = current?.next ?? current;
-      if (!pair?.certificate) throw new AppError('MISSING_CERT_KEY', `There is no certificate for '${alias}'; run 'cert ${alias}' first.`, 409);
-      const { privateKey, certificate } = pair;
-      return { next: { privateKey, certificate, updatedAt: new Date().toISOString() }, result: thumbprint(certificate) };
+      const settled = this.settle(alias, current);
+      return settled && settled !== current ? { next: settled, result: undefined } : { result: undefined };
     });
-    return (await this.update(alias, { ...ids, certThumbprint, enabled: true })).account;
+    return account;
   }
 
   /** Access ends first. A sign-in that could not be deleted is reported, not hidden. */

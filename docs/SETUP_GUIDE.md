@@ -97,7 +97,7 @@ docker compose exec meyay-email-mcp meyay-email-mcp account remove work --yes
 docker compose run --rm -v "$PWD/certs:/app/certs:ro" meyay-email-mcp meyay-email-mcp account list
 ```
 
-It reports `private_key_moved` for each account, or `private_key_not_moved` with the reason. When `account test` works, delete the key files.
+It reports `private_key_moved` for each account, or `private_key_not_moved` with the reason; without Docker, the server log shows the same. `account test` alone does not prove the move, because a key that was not moved still works from its file. Delete a key file only after `private_key_moved` was reported for its account and `account test` works.
 
 ---
 

@@ -1,7 +1,7 @@
 import type { AccountStore } from '../db/account-store.js';
 import { testConnection, type Connection } from '../providers/create.js';
 import type { MailProvider } from '../providers/mail-provider.js';
-import type { AccountConfig } from '../types.js';
+import { AppError, type AccountConfig } from '../types.js';
 
 /** Where MailService finds the accounts, which can change at any time. */
 export interface AccountSource {
@@ -52,8 +52,12 @@ export class AccountRegistry implements AccountSource {
   }
 
   /** Signs in anew, so the result does not depend on an open connection or an earlier failure. */
-  test(alias: string): Promise<{ ok: boolean; detail: string }> {
-    return testConnection(this.connect(this.store.get(alias)));
+  async test(alias: string, seenVersion?: string): Promise<{ ok: boolean; detail: string }> {
+    const { config, version } = this.store.getStored(alias);
+    if (seenVersion !== undefined && version !== seenVersion) {
+      throw new AppError('ACCOUNT_CHANGED', `'${config.alias}' was changed or replaced meanwhile. Nothing was done.`, 409);
+    }
+    return testConnection(this.connect(config));
   }
 
   /** The enabled accounts, and whether their sign-in is stored. */

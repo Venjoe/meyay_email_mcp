@@ -36,7 +36,7 @@ Notes:
 Do this before the certificate expires. The account goes on with the old one until `enable`:
 
 1. `docker compose exec -T meyay-email-mcp meyay-email-mcp m365-account cert work --renew > work.crt.pem`
-2. Register the new certificate: run step 2 of the setup again, or upload it under `Certificates & secrets` → `Certificates`.
+2. In Entra, upload the new certificate to the same app registration, under `Certificates & secrets` → `Certificates`. Do not run `provision-m365-app.ps1` for this: it replaces the old certificate, which the server still uses.
 3. `docker compose exec meyay-email-mcp meyay-email-mcp m365-account enable work TENANT_ID CLIENT_ID`, then `account test work`. Afterwards, remove the old certificate from the app registration.
 
 Do not also follow the manual steps below for the same app: the Graph permissions they grant are tenant-wide and would bypass the Exchange scope.
@@ -82,5 +82,7 @@ From a `.pfx` file, without writing the key to disk:
 ```bash
 openssl pkcs12 -in source.pfx -nodes | docker compose exec -T meyay-email-mcp meyay-email-mcp m365-account import work
 ```
+
+If OpenSSL reports an unsupported algorithm (RC2-40), add `-legacy`. The key must be an RSA key.
 
 Then register it and run `enable` as above, and delete the key file.

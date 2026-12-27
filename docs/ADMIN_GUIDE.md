@@ -298,4 +298,4 @@ Microsoft 365 账户的私钥现在存进加密的 `data/credentials.enc`，不�
 docker compose run --rm -v "$PWD/certs:/app/certs:ro" meyay-email-mcp meyay-email-mcp account list
 ```
 
-每个账户会显示 `private_key_moved`；如果显示 `private_key_not_moved`，后面会写明原因，账户在不用 Docker 时继续使用原来的文件。用 `account test` 确认正常后，请自行删除私钥文件。
+每个账户会显示 `private_key_moved`；如果显示 `private_key_not_moved`，后面会写明原因，账户在不用 Docker 时继续使用原来的文件。没有移入的私钥仍会从原文件读取，所以只凭 `account test` 成功不能说明已经移入。请在看到该账户的 `private_key_moved`、并且 `account test` 正常之后，再自行删除私钥文件。

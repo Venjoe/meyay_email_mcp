@@ -1069,7 +1069,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
         btn.disabled = true;
         btn.textContent = '测试中…';
         try {
-          const res = await api(path + '/test', { method: 'POST' });
+          const res = await api(path + '/test', { method: 'POST', body: JSON.stringify({ version: entry.version }) });
           flash(res.ok ? alias + '：连接成功。' : alias + '：连接失败。' + res.detail, res.ok ? 'ok' : 'err');
         } finally {
           btn.disabled = false;

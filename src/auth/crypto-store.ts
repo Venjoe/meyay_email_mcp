@@ -13,7 +13,7 @@ export interface StoredCredential {
   /** Set for Microsoft 365 accounts, as PEM text. A key that was imported from an earlier version can lack the certificate. */
   privateKey?: string;
   certificate?: string;
-  /** Waits until the certificate is registered. Until then the server uses the pair above. */
+  /** Waits until the certificate is registered. The server uses it once its thumbprint is the one of the account. */
   next?: CertificatePair;
   updatedAt: string;
   accountHint?: string;
@@ -145,6 +145,21 @@ export class EncryptedCredentialStore {
     );
   }
 
+  /** Deletes an entry and then runs `task`, both before anybody else can save one. */
+  async deleteThen<T>(key: string, task: () => T): Promise<{ deleted: boolean; result: T }> {
+    return this.withLock(() =>
+      withFileLock(this.filePath, async () => {
+        const map = this.readMapSync();
+        const deleted = key in map;
+        if (deleted) {
+          delete map[key];
+          this.writeMapAtomicSync(map);
+        }
+        return { deleted, result: task() };
+      })
+    );
+  }
+
   /**
    * Serializes read -> refresh -> persist so concurrent bot requests never race on rotating refresh tokens.
    */
@@ -170,7 +185,7 @@ export class EncryptedCredentialStore {
     if (!fs.existsSync(this.filePath)) return false;
     try {
       const map = this.readMapSync();
-      return Boolean(map[key]?.refreshToken || map[key]?.password || map[key]?.privateKey);
+      return Boolean(map[key]?.refreshToken || map[key]?.password || map[key]?.privateKey || map[key]?.next);
     } catch {
       return false;
     }

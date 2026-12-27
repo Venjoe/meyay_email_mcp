@@ -35,6 +35,8 @@ export class GraphAppCertTokenProvider implements AccessTokenProvider {
     const configured = certThumbprint.replace(/:/g, '').trim();
     if (credentialKey) {
       const stored = await this.store?.get(credentialKey);
+      // Both are kept while the account switches to a new certificate, so that it can always sign in
+      if (stored?.next && thumbprint(stored.next.certificate) === configured) return { privateKey: stored.next.privateKey, thumbprint: configured };
       if (!stored?.privateKey) throw new AppError('MISSING_CERT_KEY', `No private key stored for '${alias}'. ${certificateHint(alias)}`, 503);
       return { privateKey: stored.privateKey, thumbprint: stored.certificate ? thumbprint(stored.certificate) : configured };
     }

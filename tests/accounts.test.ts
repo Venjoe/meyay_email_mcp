@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import express from 'express';
+import { thumbprint } from '../src/auth/certificate.js';
 import { EncryptedCredentialStore } from '../src/auth/crypto-store.js';
 import { withFileLock } from '../src/auth/file-lock.js';
 import { AccountStore } from '../src/db/account-store.js';
@@ -332,9 +333,12 @@ test('the web console manages accounts, and never sends an app password to anoth
   assert.deepEqual([moved.status, moved.passwordDeleted, credentials.has('work')], [200, true, false]);
 
   tested.length = 0;
-  assert.deepEqual(await call('POST', '/accounts/work/test'), { status: 200, cookie: null, ok: false, detail: 'no sending' });
+  assert.deepEqual(await call('POST', '/accounts/work/test', { version: (await entry()).version }), { status: 200, cookie: null, ok: false, detail: 'no sending' });
   assert.deepEqual(tested, ['work']);
-  assert.equal((await call('POST', '/accounts/none/test')).status, 404);
+  assert.equal((await call('POST', '/accounts/none/test', { version })).status, 404);
+  assert.equal((await call('POST', '/accounts/work/test', { version })).code, 'ACCOUNT_CHANGED');
+  const m365 = { email: 'org@x.test', tenantId: 't.example', clientId: '$(reboot)' };
+  assert.match((await call('POST', '/accounts', { alias: 'org', provider: 'graph_app_cert', settings: m365 })).message, /clientId/);
 
   await credentials.set('work', { password: 'secret', accountHint: 'me@x.test', updatedAt: '' });
   const removed = await call('DELETE', `/accounts/work?version=${encodeURIComponent((await entry()).version)}`);
@@ -343,4 +347,35 @@ test('the web console manages accounts, and never sends an app password to anoth
   await credentials.set('work', { password: 'secret', accountHint: 'me@x.test', updatedAt: '' });
   assert.equal((await call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings: imap })).code, 'CREDENTIAL_KEY_IN_USE');
   assert.ok(audit.list({ account: 'admin', limit: 20 }).every((log) => log.clientId === 'web:admin'));
+});
+
+test('an account can sign in at every moment of a certificate change, and a password cannot slip in', async (t) => {
+  const { store, admin, credentials } = setup(t);
+  const ids = { tenantId: 't', clientId: 'c' };
+  admin.add({ alias: 'org', provider: 'graph_app_cert', email: 'o@x.test' });
+  await admin.prepareCertificate('org', { days: 1 });
+  await admin.enableCertificate('org', ids);
+  const old = (await credentials.get('cert:org'))!;
+  const renewed = await admin.prepareCertificate('org', { days: 1, renew: true });
+  // The database is updated first. If that fails, nothing has changed
+  t.mock.method(store, 'update', () => { throw new Error('disk full'); });
+  await assert.rejects(admin.enableCertificate('org', ids), /disk full/);
+  t.mock.restoreAll();
+  assert.equal((await credentials.get('cert:org'))!.privateKey, old.privateKey);
+  // If the end is missing, both pairs are there and the thumbprint tells which one counts
+  await store.update('org', { certThumbprint: thumbprint(renewed) });
+  assert.notEqual(await admin.prepareCertificate('org', { days: 1, renew: true }), renewed);
+  assert.equal((await credentials.get('cert:org'))!.certificate, renewed);
+
+  const imap = { alias: 'work', provider: 'imap_password', email: 'w@x.test', imapHost: 'a.test', smtpHost: 'a.test' };
+  admin.add(imap);
+  await credentials.set('work', { password: 'secret', updatedAt: '' });
+  const { version } = store.getStored('work');
+  // As imap-password does it, at the worst moment
+  const saving = admin.update('work', { imapHost: 'b.test' });
+  const late = credentials.set('work', { password: 'secret', updatedAt: '' }, () => assert.equal(store.getStored('work').version, version));
+  const [saved, refused] = await Promise.allSettled([saving, late]);
+  assert.equal(saved.status, 'fulfilled');
+  if (refused.status === 'fulfilled') assert.equal(saved.status === 'fulfilled' && saved.value.passwordDeleted, true);
+  assert.equal(credentials.has('work'), false);
 });

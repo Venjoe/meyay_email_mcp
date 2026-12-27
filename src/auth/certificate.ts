@@ -68,6 +68,7 @@ export function readCertificatePair(pem: string): CertificatePair {
   }
   if (/ENCRYPTED/.test(keys[0]!)) throw new Error('The private key has a password. Remove it first, for example with openssl pkey.');
   const key = crypto.createPrivateKey(keys[0]!);
+  if (key.asymmetricKeyType !== 'rsa') throw new Error('Microsoft 365 accounts need an RSA key.');
   // Exports often contain the certificates of the issuers too
   const certificate = certificates.map((block) => new crypto.X509Certificate(block)).find((cert) => cert.checkPrivateKey(key));
   if (!certificate) throw new Error('The private key and the certificate do not match.');

@@ -92,12 +92,16 @@ const CLI_ONLY_SETTINGS = ['credentialKey', 'privateKeyPath', 'certThumbprint', 
 const accountSettingsSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]));
 const createAccountSchema = z.object({ alias: z.string().min(1), provider: z.string(), settings: accountSettingsSchema });
 const updateAccountSchema = z.object({ version: z.string(), settings: accountSettingsSchema });
+const testAccountSchema = z.object({ version: z.string() });
 
 function assertAccountSettings(provider: string, settings: Record<string, unknown>): void {
   const allowed = accountFields(provider)?.filter((field) => !['alias', 'provider', ...CLI_ONLY_SETTINGS].includes(field));
   if (!allowed) throw new AppError('INVALID_ACCOUNT', `Unknown account type '${provider}'.`, 400);
   const other = Object.keys(settings).find((field) => !allowed.includes(field));
   if (other) throw new AppError('INVALID_ACCOUNT', `'${other}' cannot be set here.`, 400);
+  // These appear in commands that the operator copies into a shell
+  const unsafe = ['tenantId', 'clientId'].find((field) => settings[field] && !/^[a-z0-9.-]+$/i.test(String(settings[field])));
+  if (unsafe) throw new AppError('INVALID_ACCOUNT', `${unsafe}: only letters, digits, dots and hyphens are allowed.`, 400);
 }
 
 const changePasswordSchema = z.object({
@@ -374,7 +378,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
   });
 
   router.post('/api/accounts/:alias/test', requireSession(false), async (req: AuthedRequest, res: Response) => {
-    res.json(await options.accounts.test(String(req.params.alias)));
+    const { version } = parseBody(testAccountSchema, req.body);
+    res.json(await options.accounts.test(String(req.params.alias), version));
   });
 
   // ---- API Key CRUD ----
