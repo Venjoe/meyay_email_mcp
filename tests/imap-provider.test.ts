@@ -61,7 +61,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
   const allFolders = [...FOLDERS, ...extraFolders];
   t.mock.method(console, 'error', () => {});
   const folders = new Map(allFolders.map(([path]) => [path, [] as Stored[]]));
-  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, limitSearch: false, ignoresHeaders: false, refuseAll: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
+  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, limitSearch: false, ignoresHeaders: false, refuseAll: false, fetchLimit: Infinity, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
   const searches: SearchObject[] = [];
   const outgoing: Array<{ envelope: SmtpEnvelope; message: string }> = [];
   const add = (path: string, raw: string, flags: string[] = [], date = new Date('2026-12-20T10:00:00Z')) => {
@@ -130,7 +130,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
         .map((m) => m.uid);
     },
     fetchAll: async (range: string, query: { bodyParts?: Array<string | { key: string; maxLength: number }> }) => {
-      if (state.refuseAll) throw new Error('no');
+      if (state.refuseAll || pick(range).length > state.fetchLimit) throw new Error('no');
       return pick(range).map((m) => {
         const { node, parts } = parse(m.raw);
         const bodyParts = new Map(
@@ -166,7 +166,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
       if (state.smtp === 'refused') throw new AppError('SMTP_ERROR', 'refused', 502);
       outgoing.push({ envelope, message });
       if (state.smtp === 'unknown') throw new AppError('SEND_RESULT_UNKNOWN', 'lost', 502);
-      if (state.savesSent) add('Sent', message, ['\\Seen']);
+      if (state.savesSent) add('Sent', message, ['\\Seen'], new Date());
       return { rejectedRecipients: state.smtp === 'partial' ? [envelope.to[1]!] : [] };
     },
   };
@@ -429,6 +429,20 @@ for (const ignoresHeaders of [false, true]) {
     assert.equal(folders.get('Sent')!.length, 3);
   });
 }
+
+test('a large sent folder does not keep a draft from being sent', async (t) => {
+  const { provider, folders, state, outgoing, add } = fakeMailbox(t);
+  // Servers may refuse to fetch many messages at once
+  state.fetchLimit = 200;
+  const sentId = '<first@x.test>';
+  add('Sent', mail({ Subject: 'first', 'Message-ID': sentId }));
+  for (let i = 0; i < 450; i += 1) add('Sent', mail({ Subject: `${i}`, 'Message-ID': `<${i}@x.test>` }));
+  await provider.sendDraft(add('Draft', mail({ To: 'a@x.test', 'Message-ID': '<new@x.test>' }), ['\\Draft']));
+  assert.equal(outgoing.length, 1);
+  assert.equal(folders.get('Sent')!.length, 452);
+  const again = add('Draft', mail({ To: 'a@x.test', 'Message-ID': sentId }), ['\\Draft']);
+  await assert.rejects(provider.sendDraft(again), hasCode('ALREADY_SENT'));
+});
 
 test('a stored draft is sent as reviewed, without parts the review does not show', async (t) => {
   const { provider, outgoing, add } = fakeMailbox(t);
