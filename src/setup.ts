@@ -23,7 +23,7 @@ import type { MailProvider } from './providers/mail-provider.js';
 import { MailService } from './services/mail-service.js';
 
 /** Reads the settings and prepares everything that does not depend on how clients connect. */
-export function setUp() {
+export function setUp(limits: { maxAttachmentBytes?: number } = {}) {
   loadEnvFile();
   const config = loadConfig();
   const db = openDatabase(config.sqliteDbPath);
@@ -111,7 +111,7 @@ export function setUp() {
     draftStore,
     lockPath: config.sqliteDbPath === ':memory:' ? undefined : config.sqliteDbPath,
     maxBatchSize: config.maxBatchSize,
-    maxAttachmentBytes: config.maxAttachmentBytes,
+    maxAttachmentBytes: Math.min(config.maxAttachmentBytes, limits.maxAttachmentBytes ?? Infinity),
     defaultDailySendLimit: config.defaultDailySendLimit,
   });
 

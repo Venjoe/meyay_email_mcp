@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -123,6 +124,35 @@ test('stdio needs a valid key, writes only messages to stdout, and ends with its
     child.kill('SIGTERM');
     assert.deepEqual(await once(child, 'close'), [0, null]);
   }
+});
+
+test('an operation goes on after its request was cancelled and the client left', async (t) => {
+  const { command, project, env, home, keys } = install(t);
+  keys.createApiKey({ clientId: 'desktop', ...key });
+  // Holds the lock of the credential store, for which the operation waits
+  const lock = new DatabaseSync(path.join(home, 'data/credentials.enc.lock'));
+  t.after(() => lock.close());
+  lock.exec('BEGIN IMMEDIATE');
+  const accounts = [{
+    alias: 'work', provider: 'gmail_oauth', email: 'work@example.com', displayName: 'Test', credentialKey: 'x',
+  }];
+  fs.writeFileSync(path.join(home, 'config/accounts.json'), JSON.stringify({ accounts }));
+  const child = spawn(process.execPath, [command, 'stdio', 'desktop'], {
+    cwd: project, env: { ...env, CREDENTIALS_MASTER_KEY: Buffer.alloc(32).toString('base64') }, stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  t.after(() => child.kill('SIGKILL'));
+  const closed = once(child, 'close');
+  const write = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  write({ method: 'initialize', id: 1, params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+  await once(child.stdout, 'data');
+  write({ method: 'notifications/initialized' });
+  write({ method: 'tools/call', id: 2, params: { name: 'list_folders', arguments: { account: 'work' } } });
+  write({ method: 'notifications/cancelled', params: { requestId: 2 } });
+  child.stdin.end();
+  const early = await Promise.race([closed.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 1500))]);
+  assert.equal(early, false);
+  lock.exec('ROLLBACK');
+  assert.deepEqual(await closed, [0, null]);
 });
 
 test('several clients can start at the same moment with a new database', async (t) => {

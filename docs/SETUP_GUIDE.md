@@ -232,7 +232,7 @@ You should only see the tools allowed for `triage-bot` (no `create_draft`, no `s
 
 ### Clients that start the server themselves (stdio)
 
-This needs an installation without Docker (npm package or source folder). `key snippet <clientId> --stdio` prints the entry for clients that use the `mcpServers` format, such as Claude Desktop:
+This needs an installation without Docker (npm package or source folder). `key snippet <clientId> --stdio` prints the entry for clients that use the `mcpServers` format, such as Claude Desktop. It looks like this, with the paths of your computer:
 
 ```json
 {
@@ -246,12 +246,13 @@ This needs an installation without Docker (npm package or source folder). `key s
 }
 ```
 
-Print it again after moving the installation or changing the Node.js version, because the paths are complete. In the source folder the command is `npm run -s admin -- key snippet desktop --stdio`. For Claude Code, pass the same parts: `claude mcp add email --env EMAIL_MCP_HOME=<folder> -- <command> <args>`.
+Print it again after moving the installation or changing the Node.js version, because the paths are complete. In the source folder the command is `npm run -s admin -- key snippet desktop --stdio`. For Claude Code, pass the same parts: `claude mcp add email --env "EMAIL_MCP_HOME=<folder>" -- "<command>" "<path to meyay-email-mcp.mjs>" stdio desktop`.
 
 - `desktop` is the name of an API key, not its token. The key sets accounts, scopes, expiry and rate limit as it does for `/mcp`. A disabled, expired or narrowed key takes effect with the next call; new scopes need a restart of the client. The rate limit counts for each running client separately. With an IP allowlist, the key must allow `127.0.0.1`.
 - The key limits which tools the client offers. It is no barrier against programs that run as your user, including agents that can execute commands: these can read the settings folder and use the admin CLI. To keep mail away from such an agent, run the server on another computer or as another user and connect over `/mcp`.
 - The working directory is ignored: without `EMAIL_MCP_HOME`, the server uses your user's folder for application data.
 - Several clients and a server started with `start` can use the same folder at the same time. Daily limits and the protection against sending twice count for all of them together.
+- Attachments over 7 MiB are refused, because many clients drop the connection at larger messages.
 - Log messages go to stderr, which Claude Desktop writes to its MCP log files.
 
 ---
