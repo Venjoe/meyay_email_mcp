@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { normalizeClientIp } from '../auth/password.js';
@@ -16,6 +17,8 @@ export interface HttpAppOptions {
   authenticator: RbacAuthenticator;
   mailService: MailService;
   allowedCorsOrigins: string[];
+  /** Names besides `localhost`, IP addresses and names without a dot under which people open the console. */
+  allowedHosts?: string[];
   readinessCheck: () => { ok: boolean; accounts: Array<{ alias: string; provider: string; ok: boolean; detail: string }> };
   admin?: {
     enabled: boolean;
@@ -30,6 +33,16 @@ export interface HttpAppOptions {
     envFilePath?: string;
     sessionTtlHours: number;
   };
+}
+
+/**
+ * Whether a request came in under a name of this server. A web page can point its own name at this computer
+ * and then read the answers. Such a name always has a dot.
+ */
+function isOwnHost(header: string | undefined, allowed: string[]): boolean {
+  if (header === undefined) return true;
+  const host = header.replace(/:\d+$/, '').toLowerCase();
+  return /^[a-z0-9_-]+$/.test(host) || isIP(host.replace(/^\[(.*)\]$/, '$1')) !== 0 || allowed.some((name) => name.toLowerCase() === host);
 }
 
 export function createHttpApp(options: HttpAppOptions) {
@@ -61,6 +74,13 @@ export function createHttpApp(options: HttpAppOptions) {
     });
   }
 
+  // Not for /mcp, which needs a token that a web page does not have
+  app.use(['/health', '/admin'], (req, res, next) => {
+    if (isOwnHost(req.headers.host, options.allowedHosts ?? [])) return next();
+    const message = 'Open this server by its IP address, or add this host name to ALLOWED_HOSTS in .env and restart the server.';
+    res.status(403).json({ code: 'UNKNOWN_HOST', message });
+  });
+
   app.get('/health', (_req: Request, res: Response) => {
     const readiness = options.readinessCheck();
     res.status(readiness.ok ? 200 : 503).json({
@@ -90,6 +110,11 @@ export function createHttpApp(options: HttpAppOptions) {
   }
 
   app.post('/mcp', async (req: Request, res: Response) => {
+    // The rate limit counts HTTP requests. MCP has had no batches since its revision 2025-06-18
+    if (Array.isArray(req.body)) {
+      res.status(400).json({ jsonrpc: '2.0', error: { code: -32600, message: 'Batches are not supported. Send one message per request.' }, id: null });
+      return;
+    }
     const clientIp = normalizeClientIp(req.socket.remoteAddress ?? req.ip ?? '');
     let principal;
     try {

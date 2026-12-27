@@ -218,6 +218,8 @@ All enabled accounts should report `"ok": true`.
 
 > **Security:** Never expose port `3840` directly to the public internet via router port forwarding. Keep it inside **Tailscale** or behind a private TLS reverse proxy (e.g. Caddy on your LAN/tailnet).
 
+The Web console and `/health` answer to IP addresses, `localhost` and names without a dot. To open them under another name, for example that of a reverse proxy or a full Tailscale name, set `ALLOWED_HOSTS=mail.example.com` in `.env` and restart the server; otherwise you get `UNKNOWN_HOST`.
+
 ### If you need a public address
 
 Some clients, such as web-based agents, cannot join your private network. Do not forward the port for them. Use a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), which needs no open port, together with Cloudflare Access, which turns strangers away before they reach the server:

@@ -29,6 +29,7 @@ async function main() {
     authenticator,
     mailService,
     allowedCorsOrigins: config.allowedCorsOrigins,
+    allowedHosts: config.allowedHosts,
     readinessCheck: () => accounts.readiness(),
     admin: {
       enabled: config.adminUiEnabled,

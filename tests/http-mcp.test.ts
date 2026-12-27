@@ -35,6 +35,7 @@ test('HTTP /mcp enforces Bearer token RBAC and never exposes direct send_message
     authenticator,
     mailService,
     allowedCorsOrigins: [],
+    allowedHosts: ['mail.example.test'],
     readinessCheck: () => ({ ok: true, accounts: [] }),
   });
 
@@ -48,6 +49,26 @@ test('HTTP /mcp enforces Bearer token RBAC and never exposes direct send_message
     // Health endpoint works without auth
     const healthRes = await fetch(`${baseUrl}/health`);
     assert.equal(healthRes.status, 200);
+
+    // Other names may be those of a page that resolves its own name to this computer
+    const status = (host: string) =>
+      new Promise<number>((resolve, reject) => {
+        http.get(`${baseUrl}/health`, { headers: { Host: host } }, (res) => resolve(res.resume().statusCode!)).on('error', reject);
+      });
+    for (const host of ['localhost:3840', '100.64.0.1:3840', '[::1]:3840', 'mail-server:3840', 'Mail.example.test']) {
+      assert.equal(await status(host), 200, host);
+    }
+    for (const host of ['evil.example', 'localhost.evil.example:3840', '127.0.0.1.evil.example', 'x@evil.example']) {
+      assert.equal(await status(host), 403, host);
+    }
+
+    // A batch would count as one call
+    const batchRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${triageToken}` },
+      body: JSON.stringify([1, 2].map((id) => ({ jsonrpc: '2.0', id, method: 'tools/list' }))),
+    });
+    assert.equal(batchRes.status, 400);
 
     // Unauthenticated /mcp returns 401
     const unauthRes = await fetch(`${baseUrl}/mcp`, {

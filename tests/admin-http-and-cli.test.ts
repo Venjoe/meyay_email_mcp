@@ -93,7 +93,8 @@ test('Web admin forces password change on first login, manages live keys, and en
 
     // Accessing /api/keys MUST be blocked until password is changed
     const blockedRes = await fetch(`${baseUrl}/admin/api/keys`, {
-      headers: { Cookie: cookie },
+      // Other programs on this host may set cookies too
+      headers: { Cookie: `other=100%; ${cookie}` },
     });
     assert.equal(blockedRes.status, 403);
     assert.equal(((await blockedRes.json()) as { code: string }).code, 'PASSWORD_CHANGE_REQUIRED');

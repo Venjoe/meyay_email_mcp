@@ -36,22 +36,15 @@ interface AuthedRequest extends Request {
   adminSession?: AdminSessionRecord;
 }
 
-function parseCookies(header: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx === -1) continue;
-    const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    out[key] = decodeURIComponent(val);
-  }
-  return out;
+/** Other programs on this host name share their cookies with this one, so only its own is read. It is base64url. */
+function sessionTokenOf(header: string | undefined): string | undefined {
+  const own = header?.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${SESSION_COOKIE}=`));
+  return own?.slice(SESSION_COOKIE.length + 1) || undefined;
 }
 
 function setSessionCookie(res: Response, rawToken: string, maxAgeSec: number, isSecure: boolean): void {
   const attrs = [
-    `${SESSION_COOKIE}=${encodeURIComponent(rawToken)}`,
+    `${SESSION_COOKIE}=${rawToken}`,
     'Path=/admin',
     'HttpOnly',
     'SameSite=Strict',
@@ -194,8 +187,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   // Auth middleware helper
   function requireSession(allowMustChange = false) {
     return (req: AuthedRequest, res: Response, next: NextFunction) => {
-      const cookies = parseCookies(req.headers.cookie);
-      const rawToken = cookies[SESSION_COOKIE];
+      const rawToken = sessionTokenOf(req.headers.cookie);
       if (!rawToken) {
         res.status(401).json({ code: 'UNAUTHENTICATED', message: 'Admin login required.' });
         return;

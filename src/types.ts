@@ -165,6 +165,7 @@ export interface ServerConfig {
   graphBaseUrl: string;
   gmailBaseUrl: string;
   allowedCorsOrigins: string[];
+  allowedHosts: string[];
   maxBatchSize: number;
   defaultMaxMessageChars: number;
   maxAttachmentBytes: number;

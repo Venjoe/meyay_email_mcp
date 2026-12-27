@@ -270,6 +270,7 @@ npm run admin -- audit list --account admin --limit 30
 | `ADMIN_DEFAULT_PASSWORD` | *(未设置)* | 可选。仅在没有管理员时用作初始化密码（至少 8 位，首次登录强制修改）；过短则忽略 |
 | `ADMIN_SESSION_TTL_HOURS` | `24` | Web 登录 Session 有效小时数（1–720） |
 | `BIND_IP` | `127.0.0.1` | 宿主机/Docker 暴露 IP，建议设为 Tailscale IP |
+| `ALLOWED_HOSTS` | 空 | 打开控制台和 `/health` 时用的带点域名（逗号分隔），如反向代理或完整的 Tailscale 域名；IP、`localhost` 和不带点的名称始终可用，其他域名返回 `UNKNOWN_HOST` |
 | `PORT` | `3840` | 服务端口 |
 | `HOST` | 同 `BIND_IP` | 裸机运行时的监听地址；Docker 内由 `docker-compose.yml` 固定为 `0.0.0.0` |
 | `APP_UID` / `APP_GID` | `1000` | 仅 Docker：容器运行用户，须与宿主机 `data/`、`config/` 的所有者一致 |

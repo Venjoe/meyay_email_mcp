@@ -203,11 +203,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     seenClients.add(client.clientId);
   }
 
-  const corsRaw = env.ALLOWED_CORS_ORIGINS ?? '';
-  const allowedCorsOrigins = corsRaw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const list = (raw = '') => raw.split(',').map((s) => s.trim()).filter(Boolean);
 
   const adminUiRaw = (env.ADMIN_UI_ENABLED ?? 'true').trim().toLowerCase();
   const adminUiEnabled = adminUiRaw !== 'false' && adminUiRaw !== '0' && adminUiRaw !== 'no';
@@ -229,7 +225,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     adminSessionTtlHours: parseIntEnv(env.ADMIN_SESSION_TTL_HOURS, 24),
     gmailBaseUrl: (env.GMAIL_BASE_URL?.trim() || 'https://gmail.googleapis.com').replace(/\/+$/, ''),
     graphBaseUrl: (env.GRAPH_BASE_URL?.trim() || 'https://graph.microsoft.com/v1.0').replace(/\/+$/, ''),
-    allowedCorsOrigins,
+    allowedCorsOrigins: list(env.ALLOWED_CORS_ORIGINS),
+    allowedHosts: list(env.ALLOWED_HOSTS),
     maxBatchSize: Math.min(parseIntEnv(env.MAX_BATCH_SIZE, 25), 100),
     defaultMaxMessageChars: parseIntEnv(env.DEFAULT_MAX_MESSAGE_CHARS, 8000),
     maxAttachmentBytes: parseIntEnv(env.MAX_ATTACHMENT_BYTES, 10 * 1024 * 1024),
