@@ -13,7 +13,7 @@ Status: early development, not released yet.
   - Personal Hotmail/Outlook.com accounts (`graph_delegated_oauth`): delegated OAuth2 (AES-256-GCM encrypted rotating refresh token + mutex)
 - **Optional Gmail mailboxes** through the Gmail API (`gmail_oauth`), with the same tools and safety rules. See [`scripts/setup-gmail-notes.md`](scripts/setup-gmail-notes.md).
 - **Optional IMAP/SMTP mailboxes** such as Yahoo (`imap_password`), with an app password kept in the encrypted store. See [`scripts/setup-imap-notes.md`](scripts/setup-imap-notes.md).
-- **Streamable HTTP `/mcp`** transport (stateless, safe for concurrent multi-agent use over LAN/Tailscale).
+- **Two ways to connect**: **Streamable HTTP `/mcp`** (stateless, safe for concurrent multi-agent use over LAN/Tailscale), or **stdio**, where a client on the same computer such as Claude Desktop starts the server itself.
 - **Per-client Bearer Token RBAC + Web/CLI Admin Console**:
   - Live SQLite-backed API key management (**instant hot-reload**, no restart needed).
   - Tokens stored only as **SHA-256 hashes**, plus optional **expiration**, **enable/disable toggle**, **one-click rotate**, **IP allowlist** (`100.64.*`), **per-key rate limits**, and **usage stats**.
@@ -107,6 +107,17 @@ meyay-email-mcp start
 ```
 
 `meyay-email-mcp help` lists all commands. Where the guides call a sign-in script, such as `node scripts/hotmail-oauth.mjs`, the package has a command of the same name: `meyay-email-mcp hotmail-oauth`. Leave out `docker compose exec` and what belongs to it. For Hotmail, first add a line `HOTMAIL_CLIENT_ID=<client ID of your Entra app>` to the `.env` that `init` created. To restart the server, stop `meyay-email-mcp start` and run it again.
+
+#### Let a client on this computer start the server (stdio)
+
+Claude Desktop, Claude Code and similar programs can run the server themselves, so `meyay-email-mcp start` and a Web Admin password are not needed. Create a key that says what the client may do, and print the configuration for it:
+
+```bash
+meyay-email-mcp key add desktop --preset assistant-agent --accounts work
+meyay-email-mcp key snippet desktop --stdio
+```
+
+Add the printed `email` entry under `mcpServers` in the client's configuration, for Claude Desktop in `claude_desktop_config.json` (**Settings → Developer → Edit Config**), and restart the client. More in [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md#8-connect-ai-agents--bots).
 
 To run from the source folder instead, use `npm ci` and `npm run build` once, then `npm run admin -- <command>` for the CLI, `npm start` for the server, and `node scripts/<name>.mjs` for the sign-in scripts.
 

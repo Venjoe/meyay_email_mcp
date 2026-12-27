@@ -10,7 +10,7 @@ AI Agents / Bots (Tailscale / Private LAN)
   ├── policy-admin     (Bearer token: policy:read/write + override_whitelist)
   └── security-auditor (Bearer token: read-only + analyze + audit:read)
             │
-            ▼ HTTPS / Tailscale (Streamable HTTP POST /mcp)
+            ▼ HTTPS / Tailscale (Streamable HTTP POST /mcp), or stdio
 ┌──────────────────────────────────────────────────────────┐
 │  meyay-email-mcp (Node.js 24, TypeScript, Docker)        │
 │                                                          │
@@ -49,9 +49,11 @@ All Microsoft mailboxes share a single `GraphMailProvider` implementation behind
 - `ImapProvider` covers Yahoo and other servers with `MOVE` and `UIDPLUS`. `ImapSession` keeps one connection per mailbox, runs operations one at a time, closes it after a minute without use, and repeats only reads after a lost connection.
 - IMAP message IDs hold folder, UIDVALIDITY and UID, so an outdated ID is reported as not found instead of reaching another message. Stored messages never change in IMAP, so the draft ID itself is part of the draft hash.
 - SMTP sending rebuilds the message from the reviewed snapshot. Gmail drafts with alternative versions of the body, which the snapshot does not show, are rebuilt the same way.
-- A send without a clear answer (a connection lost after the hand-over, or an HTTP 5xx) gives `SEND_RESULT_UNKNOWN` with every provider: it is audited as an error, counts towards the daily limit, is never repeated, and the same content is refused (`SEND_BLOCKED`) until the draft's content changes or the server restarts. `MailService` recognizes it by a fingerprint without IDs and revisions, so moving the draft or saving it unchanged does not lift the block. Attachments count by name only, because their reported type and size change when a draft is saved; replacing a file under the same name does not lift the block either. An edit made in another program in the moment between the hash check and the sending can go out unreviewed with Gmail and Graph, because they send the draft as it is stored at that time. If the result of that send is unknown too, the draft is read again and its content blocked as well, but only if that read succeeds.
+- A send without a clear answer (a connection lost after the hand-over, or an HTTP 5xx) gives `SEND_RESULT_UNKNOWN` with every provider: it is audited as an error, counts towards the daily limit, is never repeated, and the same content is refused (`SEND_BLOCKED`) for 7 days unless the draft's content changes. The block is stored in SQLite before the sending starts, so it also holds if the process is ended meanwhile, and for other servers that use the database. `MailService` recognizes it by a fingerprint without IDs and revisions, so moving the draft or saving it unchanged does not lift the block. Attachments count by name only, because their reported type and size change when a draft is saved; replacing a file under the same name does not lift the block either. An edit made in another program in the moment between the hash check and the sending can go out unreviewed with Gmail and Graph, because they send the draft as it is stored at that time. If the result of that send is unknown too, the draft is read again and its content blocked as well, but only if that read succeeds.
 - Graph drafts can name another sender (`from`). The snapshot shows it, and it is part of the draft hash when it differs from the account's address. The same goes for `Reply-To` addresses, with every provider. Gmail and IMAP drafts with an address that cannot be shown and kept (e.g. `"a b"@example.com`) are refused with `UNSUPPORTED_ADDRESS`.
 - `src/providers/compose.ts` holds the reply, forward and draft rules that Gmail and IMAP share.
+- With stdio, every client runs a server process of its own, so several can share one settings folder. Edits, deletes and sends of drafts therefore hold a file lock per account (`email-mcp.db.<alias>.lock`) besides the lock within the process. Without it, two processes could exceed the daily limit or change a draft between check and sending.
+- A stdio client names its API key instead of proving it with a token: it runs as the user who owns the key database, so a token would add nothing. Every request reads the key again, as with HTTP.
 - Other mailboxes can be added with another `MailProvider` implementation.
 
 ### Encrypted Rotating OAuth2 Refresh Tokens
@@ -63,7 +65,7 @@ Personal Microsoft accounts do not support App-Only auth. On a headless server w
 ### Defense-in-Depth Against Prompt Injection & Misuse
 1. **No `send_message` tool**: Direct sending is impossible at the API surface.
 2. **Draft-then-send separation**: `draft:write` and `draft:send` are distinct scopes.
-3. **SHA-256 draft integrity**: `computeDraftSha256` hashes canonicalized `account`, `to`, `cc`, `bcc`, `subject`, `bodyType`, `body`, and the attachment list (ID, name, type, size, modification time). `send_draft` refetches the live Graph draft and aborts (`409 DRAFT_HASH_MISMATCH`) if anything changed after human review. Edits, deletes, and sends made through this server are serialized per account.
+3. **SHA-256 draft integrity**: `computeDraftSha256` hashes canonicalized `account`, `to`, `cc`, `bcc`, `subject`, `bodyType`, `body`, and the attachment list (ID, name, type, size, modification time). `send_draft` refetches the live Graph draft and aborts (`409 DRAFT_HASH_MISMATCH`) if anything changed after human review. Edits, deletes, and sends made through this server, or others with the same database, are serialized per account.
    - *Known limit:* Graph has no conditional send, so an edit made outside this server (e.g. in Outlook) in the instant between that check and the send call cannot be detected.
 4. **No permanent delete**: `delete_message` only moves messages to `deleteditems`.
 5. **Explicit `account` required**: No default account exists, preventing cross-account mix-ups (e.g., sending a corporate draft from a personal mailbox).
@@ -91,4 +93,6 @@ Personal Microsoft accounts do not support App-Only auth. On a headless server w
 - `src/security/` — `analyzer.ts` (spam/phishing/spoofing engine) and `draft-hash.ts`.
 - `src/services/mail-service.ts` — Business rules, policy enforcement, audit logging, undo, daily send caps.
 - `src/mcp/server.ts` — Per-principal MCP tool registration.
+- `src/setup.ts` — What both ways to connect share: settings, database, providers, `MailService`.
+- `src/index.ts`, `src/stdio.ts` — The HTTP server, and the server for one client over stdin and stdout.
 - `src/http/app.ts` — Express server (`/health`, stateless Streamable HTTP `/mcp`).

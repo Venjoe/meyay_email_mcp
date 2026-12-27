@@ -14,7 +14,11 @@ const SQLITE_BUSY = 5;
  * and scripts on the host, and it ends with its process, so it can never be left behind.
  * scripts/hotmail-oauth.mjs, which must run without a build, takes the same lock with its own copy.
  */
-export async function withFileLock<T>(filePath: string, task: () => Promise<T>): Promise<T> {
+export async function withFileLock<T>(
+  filePath: string,
+  task: () => Promise<T>,
+  busy = { code: 'CREDENTIAL_STORE_BUSY', message: 'Another process is using the credential store. Try again.' }
+): Promise<T> {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const lock = new DatabaseSync(`${filePath}.lock`);
   try {
@@ -26,7 +30,7 @@ export async function withFileLock<T>(filePath: string, task: () => Promise<T>):
       } catch (err) {
         if ((err as { errcode?: number }).errcode !== SQLITE_BUSY) throw err;
         if (Date.now() > deadline) {
-          throw new AppError('CREDENTIAL_STORE_BUSY', 'Another process is using the credential store. Try again.', 503);
+          throw new AppError(busy.code, busy.message, 503);
         }
       }
       await sleep(POLL_MS);

@@ -25,7 +25,7 @@ function isDeployment(dir: string): boolean {
 }
 
 /** The standard place for an application's data on this system. */
-function defaultHome(): string {
+export function defaultHome(): string {
   const user = os.homedir();
   if (process.platform === 'win32') return path.join(process.env.LOCALAPPDATA || path.join(user, 'AppData', 'Local'), FOLDER);
   if (process.platform === 'darwin') return path.join(user, 'Library', 'Application Support', FOLDER);

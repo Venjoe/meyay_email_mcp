@@ -24,6 +24,9 @@ interface DraftRecordRow {
   sent_by: string | null;
 }
 
+/** How long content stays blocked after a send that was not confirmed. */
+const UNCONFIRMED_DAYS = 7;
+
 export class DraftStore {
   private readonly db: DatabaseSync;
 
@@ -79,11 +82,34 @@ export class DraftStore {
     };
   }
 
-  markSent(account: string, draftId: string, sentBy: string): void {
+  /** Also records drafts that were not created here. */
+  markSent(input: { account: string; draftId: string; contentSha256: string; sentBy: string }): void {
     const now = new Date().toISOString();
     this.db
-      .prepare('UPDATE draft_records SET sent_at = ?, sent_by = ?, updated_at = ? WHERE account = ? AND draft_id = ?')
-      .run(now, sentBy, now, account, draftId);
+      .prepare(`
+        INSERT INTO draft_records (draft_id, account, content_sha256, created_by, created_at, updated_at, sent_at, sent_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(account, draft_id) DO UPDATE SET
+          updated_at = excluded.updated_at, sent_at = excluded.sent_at, sent_by = excluded.sent_by
+      `)
+      .run(input.draftId, input.account, input.contentSha256, input.sentBy, now, now, now, input.sentBy);
+  }
+
+  /** Records content that may be out, for all servers with this database and across restarts. */
+  addUnconfirmedSend(fingerprint: string): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO unconfirmed_sends (fingerprint, created_at) VALUES (?, ?)')
+      .run(fingerprint, new Date().toISOString());
+  }
+
+  removeUnconfirmedSend(fingerprint: string): void {
+    this.db.prepare('DELETE FROM unconfirmed_sends WHERE fingerprint = ?').run(fingerprint);
+  }
+
+  isUnconfirmedSend(fingerprint: string): boolean {
+    const since = new Date(Date.now() - UNCONFIRMED_DAYS * 24 * 60 * 60_000).toISOString();
+    this.db.prepare('DELETE FROM unconfirmed_sends WHERE created_at < ?').run(since);
+    return this.db.prepare('SELECT 1 FROM unconfirmed_sends WHERE fingerprint = ?').get(fingerprint) !== undefined;
   }
 
   remove(account: string, draftId: string): void {

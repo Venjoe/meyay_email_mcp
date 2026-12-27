@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AdminStore } from '../db/admin-store.js';
+import type { AdminStore, ApiKeyRecord } from '../db/admin-store.js';
 import { AppError, type ClientConfig, type ClientPrincipal, type PermissionScope } from '../types.js';
 import { isIpAllowed } from './password.js';
 import { RateLimiter } from './rate-limiter.js';
@@ -31,6 +31,51 @@ export class RbacAuthenticator {
     this.rateLimiter = options?.rateLimiter ?? new RateLimiter(60_000);
   }
 
+  /** Applies the live restrictions of an API key, counts the request, and returns the key's rights. */
+  private authorizeKey(adminStore: AdminStore, record: ApiKeyRecord, clientIp: string): ClientPrincipal {
+    if (!record.enabled) {
+      throw new AppError('TOKEN_DISABLED', `API key '${record.clientId}' is disabled.`, 403);
+    }
+    if (record.expiresAt && Date.parse(record.expiresAt) <= Date.now()) {
+      throw new AppError('TOKEN_EXPIRED', `API key '${record.clientId}' has expired.`, 401);
+    }
+    if (!isIpAllowed(clientIp, record.allowedIps)) {
+      throw new AppError(
+        'IP_NOT_ALLOWED',
+        `API key '${record.clientId}' is not permitted from IP '${clientIp || 'unknown'}'.`,
+        403
+      );
+    }
+    if (record.rateLimitPerMin) {
+      const limitCheck = this.rateLimiter.check(record.clientId, record.rateLimitPerMin);
+      if (!limitCheck.allowed) {
+        throw new AppError(
+          'RATE_LIMITED',
+          `API key '${record.clientId}' exceeded rate limit (${record.rateLimitPerMin}/min). Retry in ${limitCheck.retryAfterSec}s.`,
+          429
+        );
+      }
+    }
+    adminStore.recordApiKeyUsage(record.clientId, clientIp);
+    return {
+      clientId: record.clientId,
+      accounts: [...record.accounts],
+      scopes: new Set<PermissionScope>(record.scopes),
+    };
+  }
+
+  /**
+   * For a client that started this process itself. Such a client can read the key database anyway, so a
+   * token would prove nothing: the name only selects whose rights apply.
+   */
+  authenticateLocalClient(clientId: string): ClientPrincipal {
+    const record = this.adminStore?.getApiKeyByClientId(clientId);
+    if (!this.adminStore || !record) {
+      throw new AppError('UNAUTHORIZED', `There is no API key '${clientId}'. Create it with the CLI command \`key add\`.`, 401);
+    }
+    return this.authorizeKey(this.adminStore, record, '127.0.0.1');
+  }
+
   authenticateAuthorizationHeader(authHeader: string | undefined, clientIp = ''): ClientPrincipal {
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       throw new AppError('UNAUTHORIZED', 'Missing or malformed Bearer token.', 401);
@@ -46,35 +91,7 @@ export class RbacAuthenticator {
     if (this.adminStore) {
       const record = this.adminStore.findApiKeyByTokenHash(tokenHash);
       if (record && timingSafeHexEqual(tokenHash, record.tokenSha256)) {
-        if (!record.enabled) {
-          throw new AppError('TOKEN_DISABLED', `API key '${record.clientId}' is disabled.`, 403);
-        }
-        if (record.expiresAt && Date.parse(record.expiresAt) <= Date.now()) {
-          throw new AppError('TOKEN_EXPIRED', `API key '${record.clientId}' has expired.`, 401);
-        }
-        if (!isIpAllowed(clientIp, record.allowedIps)) {
-          throw new AppError(
-            'IP_NOT_ALLOWED',
-            `API key '${record.clientId}' is not permitted from IP '${clientIp || 'unknown'}'.`,
-            403
-          );
-        }
-        if (record.rateLimitPerMin) {
-          const limitCheck = this.rateLimiter.check(record.clientId, record.rateLimitPerMin);
-          if (!limitCheck.allowed) {
-            throw new AppError(
-              'RATE_LIMITED',
-              `API key '${record.clientId}' exceeded rate limit (${record.rateLimitPerMin}/min). Retry in ${limitCheck.retryAfterSec}s.`,
-              429
-            );
-          }
-        }
-        this.adminStore.recordApiKeyUsage(record.clientId, clientIp);
-        return {
-          clientId: record.clientId,
-          accounts: [...record.accounts],
-          scopes: new Set<PermissionScope>(record.scopes),
-        };
+        return this.authorizeKey(this.adminStore, record, clientIp);
       }
       throw new AppError('UNAUTHORIZED', 'Invalid Bearer token.', 401);
     }

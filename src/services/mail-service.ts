@@ -1,3 +1,4 @@
+import { withFileLock } from '../auth/file-lock.js';
 import { assertAccountAccess, assertScope, canAccessAccount, hasScope } from '../auth/rbac.js';
 import type { AuditStore } from '../db/audit-store.js';
 import type { DraftStore } from '../db/draft-store.js';
@@ -30,6 +31,8 @@ export interface MailServiceOptions {
   policyStore: PolicyStore;
   auditStore: AuditStore;
   draftStore: DraftStore;
+  /** Start of the names of lock files that all servers with the same database share. */
+  lockPath?: string;
   maxBatchSize: number;
   maxAttachmentBytes: number;
   defaultDailySendLimit: number;
@@ -59,13 +62,8 @@ export class MailService {
   private readonly maxBatchSize: number;
   private readonly maxAttachmentBytes: number;
   private readonly defaultDailySendLimit: number;
-  /** Serializes draft edits, deletes, and sends per account (see sendDraft). */
   private readonly draftLock = new KeyedLock();
-  /**
-   * Fingerprints of mail that may already be out. Going by content and not by draft ID, the block
-   * survives a move and ends with any real edit, wherever it was made.
-   */
-  private readonly unconfirmedSends = new Set<string>();
+  private readonly lockPath?: string;
 
   constructor(options: MailServiceOptions) {
     for (const acc of options.accounts) {
@@ -75,9 +73,22 @@ export class MailService {
     this.policyStore = options.policyStore;
     this.auditStore = options.auditStore;
     this.draftStore = options.draftStore;
+    this.lockPath = options.lockPath;
     this.maxBatchSize = options.maxBatchSize;
     this.maxAttachmentBytes = options.maxAttachmentBytes;
     this.defaultDailySendLimit = options.defaultDailySendLimit;
+  }
+
+  /** Serializes draft edits, deletes, and sends per account (see sendDraft), also with other servers. */
+  private lockDrafts<T>(account: string, task: () => Promise<T>): Promise<T> {
+    return this.draftLock.run(account, () =>
+      this.lockPath
+        ? withFileLock(`${this.lockPath}.${account.toLowerCase()}`, task, {
+            code: 'DRAFTS_BUSY',
+            message: `Another server is changing or sending a draft of '${account}'. Nothing was done. Try again.`,
+          })
+        : task()
+    );
   }
 
   private resolveAccount(principal: ClientPrincipal, accountAlias: string): {
@@ -495,7 +506,7 @@ export class MailService {
   ): Promise<DraftSnapshot> {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    const draft = await this.draftLock.run(config.alias, () =>
+    const draft = await this.lockDrafts(config.alias, () =>
       provider.updateDraft(draftId, input, config.autoCcSelf)
     );
     this.draftStore.upsert({
@@ -520,7 +531,7 @@ export class MailService {
   async deleteDraft(principal: ClientPrincipal, accountAlias: string, draftId: string): Promise<{ ok: true }> {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    await this.draftLock.run(config.alias, () => provider.deleteDraft(draftId));
+    await this.lockDrafts(config.alias, () => provider.deleteDraft(draftId));
     this.draftStore.remove(config.alias, draftId);
     this.auditStore.record({
       clientId: principal.clientId,
@@ -549,7 +560,7 @@ export class MailService {
   ): Promise<SendResult> {
     assertScope(principal, 'draft:send');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
-    return this.draftLock.run(config.alias, () =>
+    return this.lockDrafts(config.alias, () =>
       this.verifyAndSendDraft(principal, config, provider, draftId, expectedSha256)
     );
   }
@@ -582,8 +593,15 @@ export class MailService {
       );
     }
 
+    // Mail that could not be moved out of the drafts folder after sending
+    if (this.draftStore.get(config.alias, draftId)?.sentAt) {
+      throw new AppError('ALREADY_SENT', 'This draft was already sent. It was not sent again.', 409);
+    }
+
+    // Going by content and not by draft ID, the block survives a move and ends with any real edit,
+    // wherever it was made
     const fingerprint = computeSendFingerprint(latest);
-    if (this.unconfirmedSends.has(fingerprint)) {
+    if (this.draftStore.isUnconfirmedSend(fingerprint)) {
       this.auditStore.record({
         clientId: principal.clientId,
         account: config.alias,
@@ -631,12 +649,13 @@ export class MailService {
     }
 
     let rejectedRecipients: string[] = [];
+    // Recorded beforehand, because this process can be ended before it knows the result
+    this.draftStore.addUnconfirmedSend(fingerprint);
     try {
       rejectedRecipients = (await provider.sendDraft(draftId))?.rejectedRecipients ?? [];
     } catch (err) {
       // The message may be out, which must stay traceable
       if (err instanceof AppError && err.code === 'SEND_RESULT_UNKNOWN') {
-        this.unconfirmedSends.add(fingerprint);
         this.auditStore.record({
           clientId: principal.clientId,
           account: config.alias,
@@ -648,11 +667,19 @@ export class MailService {
         // An edit made elsewhere just before the sending may have gone out instead. If the draft
         // cannot be read now, only the approved content is blocked.
         const current = await provider.getDraft(draftId).catch(() => null);
-        if (current) this.unconfirmedSends.add(computeSendFingerprint(current));
+        if (current) this.draftStore.addUnconfirmedSend(computeSendFingerprint(current));
+      } else {
+        this.draftStore.removeUnconfirmedSend(fingerprint);
       }
       throw err;
     }
-    this.draftStore.markSent(config.alias, draftId, principal.clientId);
+    this.draftStore.markSent({
+      account: config.alias,
+      draftId,
+      contentSha256: latest.contentSha256,
+      sentBy: principal.clientId,
+    });
+    this.draftStore.removeUnconfirmedSend(fingerprint);
 
     const audit = this.auditStore.record({
       clientId: principal.clientId,

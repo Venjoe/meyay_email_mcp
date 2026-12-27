@@ -5,6 +5,7 @@
  */
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { ROLE_PRESETS } from '../auth/password.js';
 import { AdminStore } from '../db/admin-store.js';
 import { AuditStore } from '../db/audit-store.js';
@@ -72,8 +73,9 @@ Usage:
 Setup:
   init             Create the settings folder with a new master key; existing files are kept
 
-Commands of meyay-email-mcp only (in the source folder: npm start, and node scripts/<name>.mjs):
+Commands of meyay-email-mcp only (in the source folder: node scripts/meyay-email-mcp.mjs <command>):
   start            Run the server
+  stdio <clientId> Serve the MCP client that runs this command, with the permissions of that API key
   gmail-oauth login|store, hotmail-oauth, imap-password, m365-account cert|enable
                    Store the sign-in of a mailbox; see scripts/setup-*.md
 
@@ -100,7 +102,7 @@ API Key Commands:
   key enable <clientId>
   key disable <clientId>
   key delete <clientId>
-  key snippet <clientId>
+  key snippet <clientId> [--stdio]   Configuration for an MCP client; with --stdio, one that starts the server itself
 
 Admin Password Commands (Web Console):
   password status
@@ -455,6 +457,18 @@ async function main() {
         if (!target) throw new Error('Usage: key snippet <clientId>');
         const key = adminStore.getApiKeyByClientId(target);
         if (!key) throw new Error(`API key '${target}' not found.`);
+        if (flags.has('stdio')) {
+          if (process.env.DOCKER_CONTAINER === 'true') throw new Error('stdio needs an installation without Docker.');
+          // Full paths: programs with a window often know neither the PATH nor the variables of the shell
+          const command = fileURLToPath(new URL('../../scripts/meyay-email-mcp.mjs', import.meta.url));
+          const email = {
+            command: process.execPath,
+            args: [command, 'stdio', key.clientId],
+            env: { EMAIL_MCP_HOME: process.cwd() },
+          };
+          console.log(JSON.stringify({ mcpServers: { email } }, null, 2));
+          return;
+        }
         const net = adminStore.getNetworkSettings({
           bindIp: process.env.BIND_IP?.trim() || '127.0.0.1',
           port: Number.parseInt(process.env.PORT ?? '3840', 10) || 3840,

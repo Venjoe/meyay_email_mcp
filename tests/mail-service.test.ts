@@ -1,5 +1,9 @@
 import { AppError } from '../src/types.js';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { AuditStore } from '../src/db/audit-store.js';
 import { openDatabase } from '../src/db/database.js';
@@ -65,7 +69,7 @@ function createFakeProvider(messages: Map<string, MessageDetail>): MailProvider 
     },
     async updateMessage() {},
     async createDraft(input, autoCcSelf) {
-      const draftId = `draft-${seq++}`;
+      const draftId = `draft-${crypto.randomUUID()}`;
       const cc = [...(input.cc ?? [])];
       let autoCcApplied = false;
       if (autoCcSelf && !cc.includes('owner@work.example')) {
@@ -137,8 +141,8 @@ function createFakeProvider(messages: Map<string, MessageDetail>): MailProvider 
   };
 }
 
-function setup(authResults = 'spf=pass dkim=pass dmarc=pass', accountOverride: object = {}) {
-  const db = openDatabase(':memory:');
+function setup(authResults = 'spf=pass dkim=pass dmarc=pass', accountOverride: object = {}, dbPath = ':memory:') {
+  const db = openDatabase(dbPath);
   const policyStore = new PolicyStore(db);
   const auditStore = new AuditStore(db);
   const draftStore = new DraftStore(db);
@@ -222,6 +226,7 @@ function setup(authResults = 'spf=pass dkim=pass dmarc=pass', accountOverride: o
     policyStore,
     auditStore,
     draftStore,
+    lockPath: dbPath === ':memory:' ? undefined : dbPath,
     maxBatchSize: 10,
     maxAttachmentBytes: 1024,
     defaultDailySendLimit: 5,
@@ -458,8 +463,13 @@ test('uncertain and partly refused sends are reported and audited', async () => 
   assert.equal(statuses().at(-1), 'ok');
 
   // The uncertain one counts towards the daily limit of 5, as it may have been delivered
-  for (let i = 0; i < 3; i += 1) await sendEdited();
-  await assert.rejects(sendEdited, rejectsWith('DAILY_SEND_LIMIT_REACHED'));
+  await assert.rejects(sendEdited, rejectsWith('ALREADY_SENT'));
+  const sendNew = async () => {
+    const next = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'y' });
+    return service.sendDraft(user, 'work', next.draftId, next.contentSha256);
+  };
+  for (let i = 0; i < 3; i += 1) await sendNew();
+  await assert.rejects(sendNew, rejectsWith('DAILY_SEND_LIMIT_REACHED'));
   db.close();
 });
 
@@ -561,4 +571,87 @@ test('an address that differs only in case can be another mailbox', async () => 
   // Approval hashes ignore the case of the account's own address, so this must stay the same mail
   assert.equal(computeSendFingerprint({ ...lower, from: lower.from.toUpperCase() }), computeSendFingerprint(lower));
   db.close();
+});
+
+test('servers that share a database send a draft once and keep one daily limit', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-shared-'));
+  const file = path.join(dir, 'email-mcp.db');
+  // Two processes in effect: they share nothing but the files
+  const first = setup(undefined, { dailySendLimit: 1 }, file);
+  const second = setup(undefined, { dailySendLimit: 1 }, file);
+  t.after(() => {
+    first.db.close();
+    second.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const user = principal(['draft:write', 'draft:send']);
+  const input = { to: ['a@example.org'], subject: 'S', body: 'x' };
+  let sends = 0;
+  let running = 0;
+  const attempts = await Promise.allSettled(
+    [first, second].map(async ({ provider, service }) => {
+      provider.sendDraft = async () => {
+        running += 1;
+        assert.equal(running, 1);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        running -= 1;
+        sends += 1;
+      };
+      const draft = await service.createDraft(user, 'work', input);
+      return service.sendDraft(user, 'work', draft.draftId, draft.contentSha256);
+    })
+  );
+  assert.equal(sends, 1);
+  assert.deepEqual(attempts.map((a) => (a.status === 'rejected' ? a.reason.code : 'sent')).sort(), ['DAILY_SEND_LIMIT_REACHED', 'sent']);
+});
+
+test('a send that was cut off with its process stays blocked, one that failed for certain does not', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-shared-'));
+  const file = path.join(dir, 'email-mcp.db');
+  const dying = setup(undefined, {}, file);
+  const user = principal(['draft:write', 'draft:send']);
+  const send = async ({ service }: typeof dying) => {
+    const draft = await service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'x' });
+    return service.sendDraft(user, 'work', draft.draftId, draft.contentSha256);
+  };
+  dying.provider.sendDraft = async () => {
+    throw new AppError('SMTP_ERROR', 'refused', 502);
+  };
+  await assert.rejects(send(dying), rejectsWith('SMTP_ERROR'));
+  // What a killed process leaves behind is a copy of its files in the middle of the sending
+  const copy = path.join(dir, 'copy.db');
+  dying.provider.sendDraft = async () => {
+    dying.db.exec(`VACUUM INTO '${copy.replaceAll("'", "''")}'`);
+  };
+  await send(dying);
+  const restarted = setup(undefined, {}, copy);
+  t.after(() => {
+    dying.db.close();
+    restarted.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await assert.rejects(send(restarted), rejectsWith('SEND_BLOCKED'));
+  // A confirmed one can be repeated on purpose, with a new draft
+  dying.provider.sendDraft = async () => {};
+  await send(dying);
+  restarted.db.exec("UPDATE unconfirmed_sends SET created_at = '2020-01-01T00:00:00.000Z'");
+  await send(restarted);
+});
+
+test('a sent draft is not sent again by another server', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-shared-'));
+  const file = path.join(dir, 'email-mcp.db');
+  const first = setup(undefined, {}, file);
+  const user = principal(['draft:write', 'draft:send']);
+  const draft = await first.service.createDraft(user, 'work', { to: ['a@example.org'], subject: 'S', body: 'x' });
+  await first.service.sendDraft(user, 'work', draft.draftId, draft.contentSha256);
+  const second = setup(undefined, {}, file);
+  t.after(() => {
+    first.db.close();
+    second.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  // As when the mail server did not let the draft be moved out of the drafts folder
+  second.provider.getDraft = async () => draft;
+  await assert.rejects(() => second.service.sendDraft(user, 'work', draft.draftId, draft.contentSha256), rejectsWith('ALREADY_SENT'));
 });

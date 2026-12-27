@@ -90,6 +90,7 @@ undo_move(auditId=123)
 ## Troubleshooting Error Codes
 - `ALLOWLIST_PROTECTED`: Verified allowlisted sender cannot be moved to `junk`/`trash`.
 - `DRAFT_HASH_MISMATCH`: Draft changed after review. Re-fetch via `get_draft`, show changes, and get fresh approval.
+- `DRAFTS_BUSY`: Another client is changing or sending a draft of this account. Nothing was done; try again.
 - `SEND_BLOCKED`: An earlier send of this content was not confirmed. Do not work around it; check `sent` and ask the user.
 - `FORBIDDEN_SCOPE` / `FORBIDDEN_ACCOUNT`: Current Bearer token lacks permission for that tool or mailbox.
 - `DAILY_SEND_LIMIT_REACHED`: Account hit its configured daily send cap.

@@ -10,9 +10,10 @@ export function openDatabase(dbPath: string): DatabaseSync {
   }
 
   const db = new DatabaseSync(dbPath);
+  // First of all: other servers can be opening the same database
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA busy_timeout = 5000;');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS policy_rules (
@@ -61,6 +62,11 @@ export function openDatabase(dbPath: string): DatabaseSync {
       sent_at TEXT,
       sent_by TEXT,
       PRIMARY KEY (account, draft_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS unconfirmed_sends (
+      fingerprint TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS api_keys (
