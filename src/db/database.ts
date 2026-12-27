@@ -140,3 +140,16 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
   return db;
 }
+
+/** Runs `task` as one change: nobody else writes between what it reads and what it writes. */
+export function transaction<T>(db: DatabaseSync, task: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = task();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}

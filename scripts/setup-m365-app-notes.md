@@ -15,13 +15,13 @@ Grants no Entra permissions. `Application Mail.ReadWrite` and `Application Mail.
    The private key stays there. Copy only this public certificate to the admin workstation.
 2. On a workstation with PowerShell, the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules, and Azure CLI, signed in as an admin of that tenant:
    ```bash
-   az login --tenant <tenantId> --allow-no-subscriptions
-   pwsh scripts/provision-m365-app.ps1 -Alias work -Mailbox you@example.com -TenantId <tenantId> -CertPath work.crt.pem
+   az login --tenant TENANT_ID --allow-no-subscriptions
+   pwsh scripts/provision-m365-app.ps1 -Alias work -Mailbox you@example.com -TenantId TENANT_ID -CertPath work.crt.pem
    ```
    With the npm package, the script is in the folder that `npm root -g` prints, under `meyay-email-mcp/scripts/`.
-3. Back on that computer, with the `clientId` printed by step 2:
+3. Back on that computer, with the tenant ID and the `clientId` printed by step 2:
    ```bash
-   docker compose exec meyay-email-mcp meyay-email-mcp m365-account enable work <tenantId> <clientId>
+   docker compose exec meyay-email-mcp meyay-email-mcp m365-account enable work TENANT_ID CLIENT_ID
    docker compose exec meyay-email-mcp meyay-email-mcp account test work
    ```
    Without Docker: `meyay-email-mcp m365-account enable …`. A running server uses the account at once.

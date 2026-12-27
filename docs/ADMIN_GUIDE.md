@@ -138,7 +138,7 @@ npm run admin -- account enable yahoo
 npm run admin -- account remove yahoo --yes
 ```
 
-删除账户时，会一并删除它保存的登录凭据、黑白名单规则和草稿记录，并从 API Key 的授权列表里移除；审计日志和邮箱里的邮件不受影响。授权为 `*` 的 Key 不变。
+删除账户时，会一并删除它保存的登录凭据、黑白名单规则和未发送的草稿记录，并从 API Key 的授权列表里移除；审计日志和邮箱里的邮件不受影响。授权为 `*` 的 Key 不变。审计日志和每日发信计数按账户名保存，所以换成另一个邮箱时请用新的账户名，否则有 `audit:read` 权限的 Key 会看到旧邮箱的记录。
 
 ### 1. API Key 管理命令
 
@@ -277,4 +277,4 @@ npm run admin -- audit list --account admin --limit 30
 
 ## 六、兼容说明：从 `config/accounts.json` 迁移
 
-更新前请先备份 `data/` 和 `config/`。首次启动新版本时，服务端会把 `config/accounts.json` 里的账户导入 SQLite，只导入一次。此后再修改这个文件不会生效（日志里会出现 `accounts_file_ignored`），请改用 `account` 命令；确认账户都正常后可以删除该文件。
+更新前请先备份 `data/` 和 `config/`。首次启动新版本时，服务端会把 `config/accounts.json` 里的账户导入 SQLite，只导入一次。此后再修改这个文件不会生效（日志里会出现 `accounts_file_ignored`），请改用 `account` 命令；确认账户都正常后可以删除该文件，前提是文件夹里还有 `.env` 或 `data/email-mcp.db`（不用 Docker 时，服务靠这些文件认出自己的文件夹）。

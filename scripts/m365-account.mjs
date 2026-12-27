@@ -75,7 +75,7 @@ try {
   process.umask(0o077);
   const [command, alias, ...rawIds] = process.argv.slice(2);
   if (rawIds.length !== { cert: 0, enable: 2 }[command]) throw new Error(USAGE);
-  if (!/^[a-z0-9_-]+$/.test(alias ?? '')) throw new Error(`Invalid alias: ${alias}`);
+  if (!/^[a-z0-9_-]+$/i.test(alias ?? '')) throw new Error(`Invalid alias: ${alias}`);
   const ids = rawIds.map(parseId);
   if (command === 'cert') {
     if (!['.env', 'data', 'config'].some((name) => fs.existsSync(name))) {

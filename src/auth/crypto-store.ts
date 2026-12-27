@@ -124,12 +124,12 @@ export class EncryptedCredentialStore {
     });
   }
 
-  /** Returns whether there was an entry. */
-  async delete(key: string): Promise<boolean> {
+  /** Returns whether an entry was deleted. `isUnused` is asked at the last moment, when nobody else can save one. */
+  async delete(key: string, isUnused: () => boolean = () => true): Promise<boolean> {
     return this.withLock(() =>
       withFileLock(this.filePath, async () => {
         const map = this.readMapSync();
-        if (!(key in map)) return false;
+        if (!(key in map) || !isUnused()) return false;
         delete map[key];
         this.writeMapAtomicSync(map);
         return true;

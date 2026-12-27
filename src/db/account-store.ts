@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseAccount, readAccountsFile } from '../config.js';
 import { AppError, type AccountConfig } from '../types.js';
+import { transaction } from './database.js';
 
 const IMPORTED = 'accounts_file_sha256';
 /** Names with a meaning of their own in rules, audit logs and API keys. */
@@ -10,6 +11,8 @@ const RESERVED = ['global', 'admin'];
 
 export interface StoredAccount {
   config: AccountConfig;
+  /** Another one when the account was removed and added again. */
+  id: number;
   /** Differs whenever the account was changed, or removed and added again. */
   version: string;
 }
@@ -26,11 +29,15 @@ export interface RemovedAccount {
 
 export type ImportResult = { status: 'imported'; count: number } | { status: 'none' | 'done' | 'ignored_change' };
 
-/** Such as the one that `init` of earlier versions created. */
-function isEmptyFile(file: string): boolean {
+const hashFile = (file: string) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+/** Whether an already imported file has accounts that will not be imported. */
+function hasIgnoredChange(file: string, importedHash: string): boolean {
   try {
-    return readAccountsFile(file).length === 0;
+    // An empty one is what `init` of earlier versions created
+    return hashFile(file) !== importedHash && readAccountsFile(file).length > 0;
   } catch {
+    // The file no longer matters, so being unreadable must not stop anything
     return false;
   }
 }
@@ -42,25 +49,13 @@ export class AccountStore {
     this.db = db;
   }
 
-  private transaction<T>(task: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = task();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
-  }
-
   listStored(): StoredAccount[] {
     const rows = this.db.prepare('SELECT id, revision, config_json FROM accounts ORDER BY id').all() as unknown as Array<{
       id: number;
       revision: number;
       config_json: string;
     }>;
-    return rows.map((row) => ({ config: parseAccount(JSON.parse(row.config_json)), version: `${row.id}.${row.revision}` }));
+    return rows.map((row) => ({ config: parseAccount(JSON.parse(row.config_json)), id: row.id, version: `${row.id}.${row.revision}` }));
   }
 
   list(): AccountConfig[] {
@@ -68,7 +63,11 @@ export class AccountStore {
   }
 
   get(alias: string): AccountConfig {
-    const account = this.list().find((a) => a.alias.toLowerCase() === alias.trim().toLowerCase());
+    return this.getStored(alias).config;
+  }
+
+  getStored(alias: string): StoredAccount {
+    const account = this.listStored().find((a) => a.config.alias.toLowerCase() === alias.trim().toLowerCase());
     if (!account) throw new AppError('ACCOUNT_NOT_FOUND', `There is no account '${alias}'.`, 404);
     return account;
   }
@@ -83,6 +82,10 @@ export class AccountStore {
     if (other) {
       throw new AppError('DUPLICATE_ACCOUNT', `The enabled account '${other.alias}' already uses ${account.email}.`, 409);
     }
+  }
+
+  usesCredential(key: string | undefined): boolean {
+    return key !== undefined && this.list().some((a) => 'credentialKey' in a && a.credentialKey === key);
   }
 
   private insert(account: AccountConfig): void {
@@ -108,13 +111,13 @@ export class AccountStore {
    * accounts that were removed. A missing or empty file does not count, so it can still be filled in.
    */
   importOnce(file: string): ImportResult {
-    if (!fs.existsSync(file)) return { status: 'none' };
-    const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
     const known = this.importedHash();
-    if (known !== undefined) return { status: known === hash || isEmptyFile(file) ? 'done' : 'ignored_change' };
+    if (known !== undefined) return { status: hasIgnoredChange(file, known) ? 'ignored_change' : 'done' };
+    if (!fs.existsSync(file)) return { status: 'none' };
+    const hash = hashFile(file);
     const accounts = readAccountsFile(file);
     if (accounts.length === 0) return { status: 'none' };
-    return this.transaction(() => {
+    return transaction(this.db, () => {
       // Another process may have been faster
       if (this.importedHash() !== undefined) return { status: 'done' };
       for (const account of accounts) this.insert(account);
@@ -128,7 +131,7 @@ export class AccountStore {
     if (RESERVED.includes(account.alias.toLowerCase())) {
       throw new AppError('INVALID_ALIAS', `'${account.alias}' is reserved. Choose another name.`, 400);
     }
-    return this.transaction(() => {
+    return transaction(this.db, () => {
       if (this.list().some((a) => a.alias.toLowerCase() === account.alias.toLowerCase())) {
         throw new AppError('ACCOUNT_EXISTS', `There already is an account '${account.alias}'.`, 409);
       }
@@ -142,7 +145,7 @@ export class AccountStore {
 
   /** Changes the given fields; null removes an optional one. Name and type of an account are fixed. */
   update(alias: string, patch: Record<string, unknown>): AccountConfig {
-    return this.transaction(() => {
+    return transaction(this.db, () => {
       const current = this.get(alias);
       const merged = { ...current, ...patch, alias: current.alias, provider: current.provider };
       const next = parseAccount(Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== null)));
@@ -156,7 +159,7 @@ export class AccountStore {
 
   /** Also withdraws all that refers to the account, or a new one of the same name would inherit it. Audit logs stay. */
   remove(alias: string): RemovedAccount {
-    return this.transaction(() => {
+    return transaction(this.db, () => {
       const account = this.get(alias);
       const name = account.alias.toLowerCase();
       this.db.prepare('DELETE FROM accounts WHERE alias = ?').run(account.alias);
@@ -177,17 +180,16 @@ export class AccountStore {
       const rules = RESERVED.includes(name)
         ? 0
         : this.db.prepare('DELETE FROM policy_rules WHERE LOWER(account_scope) = ?').run(name).changes;
-      const drafts = this.db.prepare('DELETE FROM draft_records WHERE LOWER(account) = ?').run(name).changes;
-      this.db.prepare('DELETE FROM replaced_drafts WHERE LOWER(account) = ?').run(name);
+      // Sent and replaced ones can still be in the mailbox, and must not be sent if it is added again
+      const drafts = this.db.prepare('DELETE FROM draft_records WHERE LOWER(account) = ? AND sent_at IS NULL').run(name).changes;
 
       const credentialKey = 'credentialKey' in account ? account.credentialKey : undefined;
-      const shared = this.list().some((a) => 'credentialKey' in a && a.credentialKey === credentialKey);
       return {
         account,
         apiKeys,
         rules: Number(rules),
         drafts: Number(drafts),
-        unusedCredentialKey: shared ? undefined : credentialKey,
+        unusedCredentialKey: this.usesCredential(credentialKey) ? undefined : credentialKey,
       };
     });
   }

@@ -709,6 +709,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
 
     const accountChoices = ['*', ...(state.meta.accounts || []).map((a) => a.alias)];
     renderCheckboxes('kfAccounts', accountChoices, existing ? existing.accounts : (state.meta.accounts || []).map((a) => a.alias));
+    state.openedAccounts = getChecked('kfAccounts').join();
     renderCheckboxes('kfScopes', state.meta.scopes || [], existing ? existing.scopes : ['mail:read']);
     show($('keyModal'));
   }
@@ -867,7 +868,8 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
           method: 'PATCH',
           body: JSON.stringify({
             description: $('kfDesc').value,
-            accounts,
+            // Unchanged ones stay out: an account may have been removed since the form was opened
+            accounts: accounts.join() === state.openedAccounts ? undefined : accounts,
             scopes,
             expiresAt: expiresVal,
             rateLimitPerMin: rateVal,

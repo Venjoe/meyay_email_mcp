@@ -87,9 +87,9 @@ docker compose exec meyay-email-mcp meyay-email-mcp account disable work
 docker compose exec meyay-email-mcp meyay-email-mcp account remove work --yes
 ```
 
-`help` lists the settings of each type. `account remove` also deletes the stored sign-in, the rules and draft records of the account, and its entry in API keys, so a new account of the same name does not inherit access. Keys for all accounts (`*`) stay as they are, and so do the audit logs and the mailbox itself. A key without any account left can no longer open a mailbox.
+`help` lists the settings of each type. `account remove` also deletes the stored sign-in, the rules and unsent draft records of the account, and its entry in API keys, so a new account of the same name does not inherit access. Keys for all accounts (`*`) stay as they are, and so do the audit logs and the mailbox itself. Audit logs and the daily send count belong to the name, so choose a new name for a different mailbox: keys with `audit:read` would otherwise see the entries of the old one. A key without any account left can no longer open a mailbox.
 
-**Updating from a version with `config/accounts.json`:** back up `data/` and `config/`. The first start imports the file into the database, once. Later changes to it have no effect (`accounts_file_ignored` in the log); delete it when all accounts work.
+**Updating from a version with `config/accounts.json`:** back up `data/` and `config/`. The first start imports the file into the database, once. Later changes to it have no effect (`accounts_file_ignored` in the log). When all accounts work you can delete it, provided that the folder also holds `.env` or `data/email-mcp.db`: without Docker, the server recognizes its folder by one of these files.
 
 ---
 
@@ -111,7 +111,7 @@ Summary for each tenant, after `docker compose exec meyay-email-mcp meyay-email-
    > **Docker non-root UID note:** The container runs as `APP_UID:APP_GID` from `.env` (default `1000:1000`). Files in `./certs/` must be owned by that user; never make them world-readable.
 5. Save the IDs and the certificate's SHA-1 thumbprint (hex without colons), and enable the account:
    ```bash
-   docker compose exec meyay-email-mcp meyay-email-mcp account update work --tenant-id <tenantId> --client-id <clientId> --cert-thumbprint <thumbprint> --enabled true
+   docker compose exec meyay-email-mcp meyay-email-mcp account update work --tenant-id TENANT_ID --client-id CLIENT_ID --cert-thumbprint THUMBPRINT --enabled true
    ```
    The private key is expected at `./certs/<alias>.key.pem`; `--private-key-path` changes that.
 
@@ -137,7 +137,7 @@ Personal Microsoft accounts (MSA) do not support App-Only authentication, so Hot
      - `offline_access`
 6. Add the account with the **Application (client) ID**:
    ```bash
-   docker compose exec meyay-email-mcp meyay-email-mcp account add hotmail --provider graph_delegated_oauth --email you@hotmail.com --client-id <clientId>
+   docker compose exec meyay-email-mcp meyay-email-mcp account add hotmail --provider graph_delegated_oauth --email you@hotmail.com --client-id CLIENT_ID
    ```
 
 ### 5.2 Run the Device Code Authorization Helper

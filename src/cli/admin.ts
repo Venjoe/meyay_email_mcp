@@ -102,7 +102,7 @@ function signInStep(account: AccountConfig): string {
     case 'graph_app_cert':
       return account.enabled
         ? `Put the private key of the certificate at ${account.privateKeyPath}.`
-        : `Create a certificate: m365-account cert ${alias}. Then have the app registered, and run m365-account enable ${alias} <tenantId> <clientId>. See scripts/setup-m365-app-notes.md.`;
+        : `Create a certificate: m365-account cert ${alias}. Then have the app registered, and run m365-account enable ${alias} TENANT_ID CLIENT_ID. See scripts/setup-m365-app-notes.md.`;
   }
 }
 
@@ -242,6 +242,8 @@ async function main() {
       const config = loadConfig();
       // Before any change, which would otherwise count as the end of the file
       importAccounts(accountStore, config.accountsConfigPath);
+      // Keys imported after a removal would still have access to the account
+      adminStore.seedApiKeysOnce(config.clients);
 
       if (sub === 'list') {
         const accounts = accountStore.list();

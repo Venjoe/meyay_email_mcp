@@ -75,14 +75,33 @@ export class MailService {
     this.defaultDailySendLimit = options.defaultDailySendLimit;
   }
 
+  /** Whether the account still has this connection: it may have been removed, disabled or changed meanwhile. */
+  private isCurrent(account: string, provider: MailProvider): boolean {
+    this.accounts.list();
+    return this.accounts.provider(account) === provider;
+  }
+
+  private assertCurrent(account: string, provider: MailProvider): void {
+    if (this.isCurrent(account, provider)) return;
+    throw new AppError('ACCOUNT_CHANGED', `The account '${account}' was changed or removed. Nothing was done.`, 409);
+  }
+
+  /** A removed account must not leave records behind. */
+  private rememberDraft(principal: ClientPrincipal, account: AccountConfig, provider: MailProvider, draft: DraftSnapshot): void {
+    if (!this.isCurrent(account.alias, provider)) return;
+    this.draftStore.upsert({
+      account: account.alias,
+      draftId: draft.draftId,
+      contentSha256: draft.contentSha256,
+      createdBy: principal.clientId,
+      autoCcApplied: draft.autoCcApplied,
+    });
+  }
+
   /** Serializes draft edits, deletes, and sends per account (see sendDraft), also with other servers. */
   private lockDrafts<T>(account: string, provider: MailProvider, task: () => Promise<T>): Promise<T> {
     const run = async () => {
-      // While this waited, the account may have been removed, disabled or connected to another mailbox
-      this.accounts.list();
-      if (this.accounts.provider(account) !== provider) {
-        throw new AppError('ACCOUNT_CHANGED', `The account '${account}' was changed or removed. Nothing was done.`, 409);
-      }
+      this.assertCurrent(account, provider);
       return task();
     };
     return this.draftLock.run(account, () =>
@@ -279,18 +298,21 @@ export class MailService {
     assertScope(principal, 'mail:move');
     const { provider } = this.resolveAccount(principal, accountAlias);
     const destinationClass = await provider.classifyDestination(destinationFolder);
-    return this.moveClassified(principal, accountAlias, messageId, destinationFolder, destinationClass, options);
+    return this.moveClassified(principal, accountAlias, provider, messageId, destinationFolder, destinationClass, options);
   }
 
   private async moveClassified(
     principal: ClientPrincipal,
     accountAlias: string,
+    provider: MailProvider,
     messageId: string,
     destinationFolder: string,
     destinationClass: DestinationClass,
     options?: { overrideWhitelist?: boolean }
   ): Promise<MoveResult & { auditId: number }> {
-    const { config, provider } = this.resolveAccount(principal, accountAlias);
+    const { config } = this.resolveAccount(principal, accountAlias);
+    // The class of the destination belongs to the mailbox that was asked for it
+    this.assertCurrent(config.alias, provider);
     await this.enforceMovePolicy(principal, config, provider, messageId, destinationFolder, destinationClass, {
       overrideWhitelist: Boolean(options?.overrideWhitelist),
       action: 'move_message',
@@ -338,7 +360,7 @@ export class MailService {
     for (const id of messageIds) {
       try {
         succeeded.push(
-          await this.moveClassified(principal, accountAlias, id, destinationFolder, destinationClass, options)
+          await this.moveClassified(principal, accountAlias, provider, id, destinationFolder, destinationClass, options)
         );
       } catch (err) {
         if (err instanceof AppError) {
@@ -415,13 +437,7 @@ export class MailService {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
     const draft = await provider.createDraft(input, config.autoCcSelf);
-    this.draftStore.upsert({
-      account: config.alias,
-      draftId: draft.draftId,
-      contentSha256: draft.contentSha256,
-      createdBy: principal.clientId,
-      autoCcApplied: draft.autoCcApplied,
-    });
+    this.rememberDraft(principal, config, provider, draft);
     this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,
@@ -446,13 +462,7 @@ export class MailService {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
     const draft = await provider.createReplyDraft(input, config.autoCcSelf);
-    this.draftStore.upsert({
-      account: config.alias,
-      draftId: draft.draftId,
-      contentSha256: draft.contentSha256,
-      createdBy: principal.clientId,
-      autoCcApplied: draft.autoCcApplied,
-    });
+    this.rememberDraft(principal, config, provider, draft);
     this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,
@@ -477,13 +487,7 @@ export class MailService {
     assertScope(principal, 'draft:write');
     const { config, provider } = this.resolveAccount(principal, accountAlias);
     const draft = await provider.createForwardDraft(input, config.autoCcSelf);
-    this.draftStore.upsert({
-      account: config.alias,
-      draftId: draft.draftId,
-      contentSha256: draft.contentSha256,
-      createdBy: principal.clientId,
-      autoCcApplied: draft.autoCcApplied,
-    });
+    this.rememberDraft(principal, config, provider, draft);
     this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,
@@ -519,13 +523,7 @@ export class MailService {
       if (updated.draftId !== draftId) this.draftStore.markReplaced(config.alias, draftId);
       return updated;
     });
-    this.draftStore.upsert({
-      account: config.alias,
-      draftId: draft.draftId,
-      contentSha256: draft.contentSha256,
-      createdBy: principal.clientId,
-      autoCcApplied: draft.autoCcApplied,
-    });
+    this.rememberDraft(principal, config, provider, draft);
     this.auditStore.record({
       clientId: principal.clientId,
       account: config.alias,

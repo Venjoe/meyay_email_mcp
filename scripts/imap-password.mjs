@@ -49,14 +49,9 @@ try {
   loadEnvFile();
   const config = loadConfig();
   const db = openDatabase(config.sqliteDbPath);
-  let account;
-  try {
-    const accounts = new AccountStore(db);
-    importAccounts(accounts, config.accountsConfigPath);
-    account = accounts.get(alias);
-  } finally {
-    db.close();
-  }
+  const accounts = new AccountStore(db);
+  importAccounts(accounts, config.accountsConfigPath);
+  const { config: account, version } = accounts.getStored(alias);
   if (account.provider !== 'imap_password') throw new Error(`'${alias}' is not an imap_password account.`);
   if (!config.credentialsMasterKey) throw new Error('CREDENTIALS_MASTER_KEY is required.');
 
@@ -66,6 +61,9 @@ try {
   const credential = { password, accountHint: account.email, updatedAt: new Date().toISOString() };
   console.error(`Signing in to ${account.imapHost} and ${account.smtpHost} ...`);
   await new ImapSession(account, { get: async () => credential }).verify();
+  if (accounts.getStored(alias).version !== version) {
+    throw new Error(`The account '${alias}' was changed meanwhile. Nothing was saved; run this again.`);
+  }
   await new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey).set(
     account.credentialKey,
     credential

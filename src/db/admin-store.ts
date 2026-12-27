@@ -8,6 +8,7 @@ import {
   type ClientConfig,
   type PermissionScope,
 } from '../types.js';
+import { transaction } from './database.js';
 import { readEnvText } from '../env.js';
 import {
   generateApiToken,
@@ -600,55 +601,58 @@ export class AdminStore {
       rateLimitPerMin?: number | null;
     }
   ): ApiKeyRecord {
-    const existing = this.db
-      .prepare('SELECT * FROM api_keys WHERE client_id = ?')
-      .get(clientId) as unknown as ApiKeyRow | undefined;
-    if (!existing) {
-      throw new AppError('CLIENT_NOT_FOUND', `API key '${clientId}' not found.`, 404);
-    }
+    // Otherwise saving a description could bring back an account that was removed meanwhile
+    return transaction(this.db, () => {
+      const existing = this.db
+        .prepare('SELECT * FROM api_keys WHERE client_id = ?')
+        .get(clientId) as unknown as ApiKeyRow | undefined;
+      if (!existing) {
+        throw new AppError('CLIENT_NOT_FOUND', `API key '${clientId}' not found.`, 404);
+      }
 
-    const nextDescription =
-      patch.description !== undefined ? patch.description?.trim() || null : existing.description;
-    const nextAccounts =
-      patch.accounts !== undefined ? JSON.stringify(validateAccounts(patch.accounts)) : existing.accounts_json;
-    const nextScopes =
-      patch.scopes !== undefined ? JSON.stringify(validateScopes(patch.scopes)) : existing.scopes_json;
-    const nextEnabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled;
-    const nextExpiresAt =
-      patch.expiresAt !== undefined ? validateExpiresAt(patch.expiresAt) : existing.expires_at;
-    const nextAllowedIps =
-      patch.allowedIps !== undefined
-        ? JSON.stringify(validateAllowedIps(patch.allowedIps))
-        : existing.allowed_ips_json ?? '[]';
-    const nextRateLimit =
-      patch.rateLimitPerMin !== undefined
-        ? patch.rateLimitPerMin && patch.rateLimitPerMin > 0
-          ? Math.min(Math.trunc(patch.rateLimitPerMin), 10000)
-          : null
-        : existing.rate_limit_per_min;
+      const nextDescription =
+        patch.description !== undefined ? patch.description?.trim() || null : existing.description;
+      const nextAccounts =
+        patch.accounts !== undefined ? JSON.stringify(validateAccounts(patch.accounts)) : existing.accounts_json;
+      const nextScopes =
+        patch.scopes !== undefined ? JSON.stringify(validateScopes(patch.scopes)) : existing.scopes_json;
+      const nextEnabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled;
+      const nextExpiresAt =
+        patch.expiresAt !== undefined ? validateExpiresAt(patch.expiresAt) : existing.expires_at;
+      const nextAllowedIps =
+        patch.allowedIps !== undefined
+          ? JSON.stringify(validateAllowedIps(patch.allowedIps))
+          : existing.allowed_ips_json ?? '[]';
+      const nextRateLimit =
+        patch.rateLimitPerMin !== undefined
+          ? patch.rateLimitPerMin && patch.rateLimitPerMin > 0
+            ? Math.min(Math.trunc(patch.rateLimitPerMin), 10000)
+            : null
+          : existing.rate_limit_per_min;
 
-    const now = new Date().toISOString();
-    const updated = this.db
-      .prepare(`
-        UPDATE api_keys
-        SET description = ?, accounts_json = ?, scopes_json = ?, enabled = ?,
-            expires_at = ?, allowed_ips_json = ?, rate_limit_per_min = ?, updated_at = ?
-        WHERE client_id = ?
-        RETURNING *
-      `)
-      .get(
-        nextDescription,
-        nextAccounts,
-        nextScopes,
-        nextEnabled,
-        nextExpiresAt,
-        nextAllowedIps,
-        nextRateLimit,
-        now,
-        clientId
-      ) as unknown as ApiKeyRow;
+      const now = new Date().toISOString();
+      const updated = this.db
+        .prepare(`
+          UPDATE api_keys
+          SET description = ?, accounts_json = ?, scopes_json = ?, enabled = ?,
+              expires_at = ?, allowed_ips_json = ?, rate_limit_per_min = ?, updated_at = ?
+          WHERE client_id = ?
+          RETURNING *
+        `)
+        .get(
+          nextDescription,
+          nextAccounts,
+          nextScopes,
+          nextEnabled,
+          nextExpiresAt,
+          nextAllowedIps,
+          nextRateLimit,
+          now,
+          clientId
+        ) as unknown as ApiKeyRow;
 
-    return stripHash(rowToApiKey(updated));
+      return stripHash(rowToApiKey(updated));
+    });
   }
 
   rotateApiKey(clientId: string): { record: ApiKeyRecord; rawToken: string } {

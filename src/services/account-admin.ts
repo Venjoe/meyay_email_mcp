@@ -14,7 +14,7 @@ export function importAccounts(store: AccountStore, file: string): void {
   if (result.status === 'imported') {
     console.error(JSON.stringify({ event: 'accounts_imported_from_config', count: result.count }));
   } else if (result.status === 'ignored_change') {
-    const detail = 'This file is no longer read, and its changes have no effect. Use the CLI command `account`, then delete the file.';
+    const detail = 'This file is no longer read, and its changes have no effect. Use the CLI command `account`.';
     console.error(JSON.stringify({ event: 'accounts_file_ignored', file, detail }));
   }
 }
@@ -48,8 +48,12 @@ export class AccountAdmin {
 
   /** Waits for a draft that is being saved or sent. Those waiting behind it are refused by MailService. */
   private whenIdle<T>(alias: string, task: () => T): Promise<T> {
-    const name = this.accounts.get(alias).alias;
-    return withFileLock(`${this.lockPath}.${name.toLowerCase()}`, async () => task(), {
+    const { id, config: { alias: name } } = this.accounts.getStored(alias);
+    const run = async () => {
+      if (this.accounts.getStored(alias).id === id) return task();
+      throw new AppError('ACCOUNT_CHANGED', `'${name}' was replaced by another account. Nothing was done.`, 409);
+    };
+    return withFileLock(`${this.lockPath}.${name.toLowerCase()}`, run, {
       code: 'ACCOUNT_BUSY',
       message: `A server is changing or sending a draft of '${name}'. Nothing was done. Try again.`,
     });
@@ -99,7 +103,8 @@ export class AccountAdmin {
     let credential: 'deleted' | 'none' | 'shared' | 'not_deleted' = hasKey ? 'shared' : 'none';
     if (removed.unusedCredentialKey) {
       try {
-        const deleted = await this.credentials?.delete(removed.unusedCredentialKey);
+        const key = removed.unusedCredentialKey;
+        const deleted = await this.credentials?.delete(key, () => !this.accounts.usesCredential(key));
         credential = deleted === undefined ? 'not_deleted' : deleted ? 'deleted' : 'none';
       } catch {
         credential = 'not_deleted';

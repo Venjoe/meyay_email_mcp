@@ -291,6 +291,14 @@ export function createAdminRouter(options: AdminRouterOptions) {
     res.json({ ok: true, mustChangePassword: updated.mustChangePassword, passwordUpdatedAt: updated.passwordUpdatedAt });
   });
 
+  /** A form that was opened earlier can still name an account that was removed since. */
+  const unknownAccount = (accounts: string[], current: string[] = []): string | undefined => {
+    const known = new Set(['*', ...options.listAccounts().map((a) => a.alias), ...current].map((a) => a.toLowerCase()));
+    return accounts.find((a) => !known.has(a.trim().toLowerCase()));
+  };
+  const refuseUnknownAccount = (res: Response, alias: string) =>
+    res.status(400).json({ code: 'UNKNOWN_ACCOUNT', message: `账户 '${alias}' 不存在，可能已被删除。请刷新页面后重试。` });
+
   // ---- Metadata ----
 
   router.get('/api/meta', requireSession(false), (_req: AuthedRequest, res: Response) => {
@@ -319,6 +327,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
       res.status(400).json({ code: 'INVALID_INPUT', message: parsed.error.issues.map((i) => i.message).join('; ') });
       return;
     }
+    const unknown = unknownAccount(parsed.data.accounts);
+    if (unknown) {
+      refuseUnknownAccount(res, unknown);
+      return;
+    }
     const { record, rawToken } = options.adminStore.createApiKey({
       ...parsed.data,
       createdBy: `web:${session.username}`,
@@ -339,6 +352,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const parsed = updateKeySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ code: 'INVALID_INPUT', message: parsed.error.issues.map((i) => i.message).join('; ') });
+      return;
+    }
+    const current = options.adminStore.getApiKeyByClientId(clientId)?.accounts;
+    const unknown = unknownAccount(parsed.data.accounts ?? [], current);
+    if (unknown) {
+      refuseUnknownAccount(res, unknown);
       return;
     }
     const updated = options.adminStore.updateApiKey(clientId, parsed.data);

@@ -28,15 +28,18 @@ function setup(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-acc-'));
   const dbPath = path.join(dir, 'data/email-mcp.db');
   const db = openDatabase(dbPath);
+  // For a second server. Windows cannot delete the folder while it is open
+  const other = openDatabase(dbPath);
   t.after(() => {
     db.close();
+    other.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
   const store = new AccountStore(db);
   const audit = new AuditStore(db);
   const credentials = new EncryptedCredentialStore(path.join(dir, 'data/credentials.enc'), MASTER_KEY);
   const admin = new AccountAdmin({ accounts: store, audit, credentials, actor: 'test', lockPath: dbPath });
-  return { dir, dbPath, db, store, audit, credentials, admin };
+  return { dir, dbPath, db, other, store, audit, credentials, admin };
 }
 
 test('the accounts file is imported once', (t) => {
@@ -60,6 +63,9 @@ test('the accounts file is imported once', (t) => {
   write(gmail('c'));
   assert.equal(store.importOnce(file).status, 'ignored_change');
   assert.equal(store.list().length, 0);
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  assert.equal(store.importOnce(file).status, 'done');
 });
 
 test('an account added first keeps a later accounts file out', (t) => {
@@ -107,14 +113,19 @@ test('removing an account removes what refers to it, except audit logs', async (
   for (const accountScope of ['global', 'work', 'home']) {
     policy.addRule({ listType: 'blocklist', accountScope, matchField: 'domain', pattern: 'bad.test', createdBy: 'test' });
   }
-  for (const account of ['work', 'home']) drafts.markReplaced(account, 'd');
+  drafts.markReplaced('work', 'old');
+  drafts.upsert({ account: 'work', draftId: 'open', contentSha256: 'x', createdBy: 'one', autoCcApplied: true });
+  drafts.markSent({ account: 'work', draftId: 'sent', contentSha256: 'x', sentBy: 'one' });
   audit.record({ clientId: 'one', account: 'work', action: 'move_message', status: 'ok' });
 
   const removed = await admin.remove('Work');
   assert.deepEqual([removed.apiKeys.sort(), removed.rules, removed.credential], [['both', 'one'], 1, 'deleted']);
   assert.deepEqual(['all', 'both', 'one'].map((id) => keys.getApiKeyByClientId(id)!.accounts), [['*'], ['home'], []]);
   assert.deepEqual(policy.listRules().map((r) => r.accountScope).sort(), ['global', 'home']);
-  assert.deepEqual(['work', 'home'].map((account) => drafts.isReplaced(account, 'd')), [false, true]);
+  // The mailbox can come back, still with copies of drafts that must not be sent (again)
+  assert.deepEqual([removed.drafts, drafts.get('work', 'open')], [1, null]);
+  assert.ok(drafts.get('work', 'sent')?.sentAt);
+  assert.equal(drafts.isReplaced('work', 'old'), true);
   assert.equal(await credentials.get('work'), null);
   assert.equal(audit.list({ account: 'work', limit: 5 }).length, 1);
 
@@ -125,17 +136,41 @@ test('removing an account removes what refers to it, except audit logs', async (
   await assert.rejects(admin.remove('spare'), code('ACCOUNT_NOT_FOUND'));
 });
 
+test('a removal that waited does not hit an account or sign-in that came back', async (t) => {
+  const { dir, dbPath, store, admin, credentials } = setup(t);
+  admin.add(gmail('work'));
+  let waiting!: Promise<unknown>;
+  await withFileLock(`${dbPath}.work`, async () => {
+    waiting = admin.remove('work');
+    waiting.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    store.remove('work');
+    store.add(gmail('work'));
+  });
+  await assert.rejects(waiting, code('ACCOUNT_CHANGED'));
+  assert.equal(store.list().length, 1);
+
+  await credentials.set('work', { refreshToken: 'r', updatedAt: '' });
+  await withFileLock(path.join(dir, 'data/credentials.enc'), async () => {
+    waiting = admin.remove('work');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    store.add(gmail('new', { credentialKey: 'work' }));
+  });
+  await waiting;
+  assert.ok(await credentials.get('work'));
+});
+
 test('running servers follow changes made by another process', async (t) => {
-  const { dbPath, store, admin } = setup(t);
-  const other = openDatabase(dbPath);
-  t.after(() => other.close());
+  const { dbPath, other, store, admin } = setup(t);
   const events: string[] = [];
+  let duringLookup = () => {};
   const registry = new AccountRegistry(new AccountStore(other), (account: AccountConfig) => {
     const name = `${account.alias}:${account.displayName}`;
     events.push(`open ${name}`);
     const provider = {
       close: async () => void events.push(`close ${name}`),
       listFolders: async () => [],
+      classifyDestination: async () => (duringLookup(), 'other'),
       deleteDraft: async () => void events.push(`delete draft ${name}`),
     };
     return { provider: provider as unknown as MailProvider, checkReadiness: () => ({ ok: true, detail: '' }) };
@@ -157,6 +192,11 @@ test('running servers follow changes made by another process', async (t) => {
   await assert.rejects(service.listFolders(client, 'work'), code('ACCOUNT_DISABLED'));
   assert.deepEqual(events.splice(0), ['close work:New']);
   await admin.update('work', { enabled: true });
+
+  // The folder was looked up in the old mailbox
+  const mover: ClientPrincipal = { clientId: 'm', accounts: ['*'], scopes: new Set(['mail:read', 'mail:move']) };
+  duringLookup = () => void store.update('work', { email: 'other@x.test' });
+  await assert.rejects(service.moveMessage(mover, 'work', 'm', 'x'), code('ACCOUNT_CHANGED'));
 
   // What waited for its turn must not touch a mailbox that was removed meanwhile, even if it is back
   let waiting!: Promise<unknown>;
@@ -182,10 +222,12 @@ test('running servers follow changes made by another process', async (t) => {
   await assert.rejects(service.listFolders(client, 'work'), code('ACCOUNT_NOT_FOUND'));
 });
 
-test('the CLI manages accounts, and imports the old file before any change', (t) => {
-  const { dir } = setup(t);
+test('the CLI manages accounts, and imports the old files before any change', (t) => {
+  const { dir, db } = setup(t);
   fs.mkdirSync(path.join(dir, 'config'));
   fs.writeFileSync(path.join(dir, 'config/accounts.json'), JSON.stringify({ accounts: [gmail('old')] }));
+  const client = { clientId: 'legacy', tokenSha256: 'a'.repeat(64), accounts: ['old', 'yahoo'], scopes: ['mail:read'] };
+  fs.writeFileSync(path.join(dir, 'config/clients.json'), JSON.stringify({ clients: [client] }));
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [path.resolve('dist-test/src/cli/admin.js'), 'account', ...args], {
       cwd: dir, encoding: 'utf8', env: { ...process.env, EMAIL_MCP_HOME: dir, CREDENTIALS_MASTER_KEY: MASTER_KEY },
@@ -221,5 +263,6 @@ test('the CLI manages accounts, and imports the old file before any change', (t)
   assert.match(JSON.parse(tested.stdout).detail, /password/);
   assert.equal(JSON.parse(run('disable', 'yahoo').stdout).enabled, false);
   assert.equal(JSON.parse(run('remove', 'yahoo', '--yes').stdout).credential, 'none');
+  assert.deepEqual(new AdminStore(db).getApiKeyByClientId('legacy')!.accounts, ['old']);
   assert.deepEqual(JSON.parse(run('list', '--json').stdout).map((a: AccountConfig) => a.alias), ['old']);
 });
