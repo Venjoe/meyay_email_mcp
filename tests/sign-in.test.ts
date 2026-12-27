@@ -518,7 +518,12 @@ test('IMAP with OAuth: a code or a page, and only what both mail servers accept 
   assert.equal(url, 'https://id.x.test/token');
   assert.deepEqual(Object.fromEntries(form), { client_id: 'my_app', client_secret: 'hush', grant_type: 'refresh_token', refresh_token: 'rt' });
   const count = sent.length;
-  accounts.update('own', { scopes: ['mail'] });
+  await credentials.set('own', { ...(await credentials.get('own'))!, refusedAt: undefined, refusedBy: undefined });
+  const isReady = () => new ImapOAuthTokenProvider(accounts.get('own') as never, signInServers(accounts.get('own') as never), credentials).checkReadiness().ok;
+  assert.equal(isReady(), true);
+  accounts.update('own', { email: 'new@x.test' });
+  assert.equal(isReady(), false);
+  accounts.update('own', { email: 'me@x.test', scopes: ['mail'] });
   await assert.rejects(token(), { code: 'MISSING_REFRESH_TOKEN' });
   accounts.update('own', { scopes: ['mail', 'offline_access'], tokenUrl: 'https://evil.test/token' });
   await assert.rejects(token(), { code: 'MISSING_REFRESH_TOKEN' });

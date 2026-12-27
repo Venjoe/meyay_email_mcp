@@ -61,7 +61,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
   const allFolders = [...FOLDERS, ...extraFolders];
   t.mock.method(console, 'error', () => {});
   const folders = new Map(allFolders.map(([path]) => [path, [] as Stored[]]));
-  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
+  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, limitSearch: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
   const searches: SearchObject[] = [];
   const outgoing: Array<{ envelope: SmtpEnvelope; message: string }> = [];
   const add = (path: string, raw: string, flags: string[] = [], date = new Date('2026-12-20T10:00:00Z')) => {
@@ -111,7 +111,8 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
       client.mailbox = { path, uidValidity: state.uidValidity };
       return client.mailbox;
     },
-    search: async (query: SearchObject) => {
+    search: async (query: SearchObject, options?: { onMessageLimit?: () => void }) => {
+      if (state.limitSearch) options?.onMessageLimit?.();
       if (state.refuseSearch) throw new Error('no');
       searches.push({ ...query, seq: open });
       const max = query.uid ? Number(String(query.uid).split(':')[1]) : Infinity;
@@ -514,6 +515,14 @@ test('a move whose cleaning up fails is still a move', async (t) => {
   assert.equal((await provider.moveMessage(id, 'archive')).newMessageId, '');
   assert.equal(folders.get('Archive')!.length, 1);
   await assert.rejects(provider.getMessage(id, {}), hasCode('MESSAGE_NOT_FOUND'));
+});
+
+test('nothing is expunged after an incomplete search', async (t) => {
+  const { provider, folders, state, add } = fakeMailbox(t, { extensions: [] });
+  const id = add('INBOX', mail({ Subject: 'one' }));
+  state.limitSearch = true;
+  await provider.moveMessage(id, 'archive');
+  assert.deepEqual([folders.get('INBOX')!.length, folders.get('Archive')!.length], [1, 1]);
 });
 
 test('a server that only knows IMAP4rev2 moves by itself', async (t) => {

@@ -36,7 +36,13 @@ class StoredTokenProvider implements AccessTokenProvider {
         detail: `No refresh token stored under credentialKey '${this.config.credentialKey}'. ${signInHint(this.config.alias)}`,
       };
     }
-    if (this.store.peek(this.config.credentialKey)?.refusedAt) {
+    const credential = this.store.peek(this.config.credentialKey);
+    try {
+      this.assertUsable(credential);
+    } catch (err) {
+      return { ok: false, detail: (err as Error).message };
+    }
+    if (credential.refusedAt) {
       return { ok: false, expired: true, detail: `${this.service.name} no longer accepts the stored sign-in. ${signInHint(this.config.alias)}` };
     }
     return { ok: true, detail: 'OAuth2 refresh token present (encrypted)' };
@@ -49,7 +55,7 @@ class StoredTokenProvider implements AccessTokenProvider {
   }
 
   private assertUsable(
-    credential: StoredCredential | null
+    credential: StoredCredential | null | undefined
   ): asserts credential is StoredCredential & { refreshToken: string } {
     const { alias, email } = this.config;
     const { name, clientId, servers } = this.service;

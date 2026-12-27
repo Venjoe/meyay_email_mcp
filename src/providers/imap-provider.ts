@@ -557,8 +557,12 @@ export class ImapProvider implements MailProvider {
     // If the original stays, the mark hides it here and in mail programs. The message has moved by now, so a
     // failure from here on is none of the move
     try {
-      const marked = supports(client, 'UIDPLUS') ? [] : await client.search({ deleted: true }, { uid: true });
-      if (marked && marked.every((other) => other === uid)) await client.messageDelete(range, { uid: true });
+      // Some servers search only a part of a large folder and say so
+      let isPartial = false;
+      // The library's types leave `onMessageLimit` out
+      const options = { uid: true, onMessageLimit: () => void (isPartial = true) };
+      const marked = supports(client, 'UIDPLUS') ? [] : await client.search({ deleted: true }, options);
+      if (marked && !isPartial && marked.every((other) => other === uid)) await client.messageDelete(range, { uid: true });
     } catch {
       // It stays marked
     }
