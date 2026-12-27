@@ -41,6 +41,11 @@ export interface MailSession {
 
 const setupHint = (alias: string) => `Run scripts/imap-password.mjs --account ${alias} (npm package: meyay-email-mcp imap-password --account ${alias}) to store an app password.`;
 
+/** Kept with the app password, which must never go to another server than the ones it was entered for. */
+export function passwordServers(account: ImapPasswordAccountConfig): string {
+  return `${account.imapHost}:${account.imapPort} ${account.smtpHost}:${account.smtpPort}`.toLowerCase();
+}
+
 export function checkImapReadiness(
   account: ImapPasswordAccountConfig,
   store: EncryptedCredentialStore | null
@@ -67,7 +72,8 @@ export class ImapSession implements MailSession {
   private async password(): Promise<string> {
     const { alias, email, credentialKey } = this.account;
     const credential = await this.store?.get(credentialKey);
-    if (!credential?.password || credential.accountHint?.toLowerCase() !== email.toLowerCase()) {
+    const isForThese = credential?.servers === undefined || credential.servers === passwordServers(this.account);
+    if (!credential?.password || !isForThese || credential.accountHint?.toLowerCase() !== email.toLowerCase()) {
       throw new AppError('MISSING_PASSWORD', `No app password found for '${alias}'. ${setupHint(alias)}`, 503);
     }
     if (this.authFailure?.password === credential.password && Date.now() < this.authFailure.until) {

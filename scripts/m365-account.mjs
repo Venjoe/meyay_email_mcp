@@ -38,13 +38,13 @@ try {
   const renew = args.includes('--renew');
   if (!name || rawIds.length !== { cert: 0, import: 0, enable: 2 }[command] || (renew && command !== 'cert')) throw new Error(USAGE);
   const [tenantId, clientId] = rawIds.map(parseId);
-  const days = Number(process.env.CERT_DAYS || 730);
-  if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('CERT_DAYS must be a number from 1 to 3650.');
   if (command === 'import' && process.stdin.isTTY) {
     throw new Error(`Send the private key and the certificate as PEM text: cat key.pem crt.pem | m365-account import ${name}`);
   }
 
   loadEnvFile();
+  const days = Number(process.env.CERT_DAYS || 730);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('CERT_DAYS must be a number from 1 to 3650.');
   const config = loadConfig();
   db = openDatabase(config.sqliteDbPath);
   const accounts = new AccountStore(db);

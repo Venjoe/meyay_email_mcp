@@ -10,6 +10,8 @@ export interface StoredCredential {
   refreshToken?: string;
   /** Set for IMAP accounts. */
   password?: string;
+  /** The servers that the password was entered for. Missing in entries of earlier versions. */
+  servers?: string;
   /** Set for Microsoft 365 accounts, as PEM text. A key that was imported from an earlier version can lack the certificate. */
   privateKey?: string;
   certificate?: string;
@@ -145,17 +147,18 @@ export class EncryptedCredentialStore {
     );
   }
 
-  /** Deletes an entry and then runs `task`, both before anybody else can save one. */
+  /** Deletes an entry and then runs `task`, both before anybody else can save one. If `task` fails, the entry comes back. */
   async deleteThen<T>(key: string, task: () => T): Promise<{ deleted: boolean; result: T }> {
     return this.withLock(() =>
       withFileLock(this.filePath, async () => {
-        const map = this.readMapSync();
-        const deleted = key in map;
-        if (deleted) {
-          delete map[key];
-          this.writeMapAtomicSync(map);
+        const { [key]: entry, ...others } = this.readMapSync();
+        if (entry) this.writeMapAtomicSync(others);
+        try {
+          return { deleted: entry !== undefined, result: task() };
+        } catch (err) {
+          if (entry) this.writeMapAtomicSync({ ...others, [key]: entry });
+          throw err;
         }
-        return { deleted, result: task() };
       })
     );
   }

@@ -1047,6 +1047,13 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
       if (!account || res.passwordDeleted) openSignInModal(alias, res.signInStep);
       flash(account ? '账户已更新并立即生效。' : '已添加账户：' + alias);
     } catch (err) {
+      if (err.code === 'ACCOUNT_CHANGED' || err.code === 'ACCOUNT_NOT_FOUND') {
+        // Saving again would only repeat this: start from what the account is now
+        hide($('accountModal'));
+        flash(err.message, 'err');
+        loadAll().catch(() => {});
+        return;
+      }
       $('accountModalAlert').textContent = err.message;
       show($('accountModalAlert'));
     }

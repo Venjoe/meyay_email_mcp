@@ -14,12 +14,13 @@ import { AuditStore } from '../src/db/audit-store.js';
 import { openDatabase } from '../src/db/database.js';
 import { DraftStore } from '../src/db/draft-store.js';
 import { PolicyStore } from '../src/db/policy-store.js';
+import { ImapSession, passwordServers } from '../src/providers/imap-session.js';
 import type { MailProvider } from '../src/providers/mail-provider.js';
 import { AccountAdmin } from '../src/services/account-admin.js';
 import { AccountRegistry } from '../src/services/account-registry.js';
 import { MailService } from '../src/services/mail-service.js';
 import { createAdminRouter } from '../src/http/admin-routes.js';
-import type { AccountConfig, ClientPrincipal } from '../src/types.js';
+import type { AccountConfig, ClientPrincipal, ImapPasswordAccountConfig } from '../src/types.js';
 
 const MASTER_KEY = Buffer.alloc(32, 7).toString('base64');
 const gmail = (alias: string, more: object = {}) => ({
@@ -350,7 +351,7 @@ test('the web console manages accounts, and never sends an app password to anoth
 });
 
 test('an account can sign in at every moment of a certificate change, and a password cannot slip in', async (t) => {
-  const { store, admin, credentials } = setup(t);
+  const { store, admin, credentials, audit, dbPath } = setup(t);
   const ids = { tenantId: 't', clientId: 'c' };
   admin.add({ alias: 'org', provider: 'graph_app_cert', email: 'o@x.test' });
   await admin.prepareCertificate('org', { days: 1 });
@@ -368,7 +369,21 @@ test('an account can sign in at every moment of a certificate change, and a pass
   assert.equal((await credentials.get('cert:org'))!.certificate, renewed);
 
   const imap = { alias: 'work', provider: 'imap_password', email: 'w@x.test', imapHost: 'a.test', smtpHost: 'a.test' };
-  admin.add(imap);
+  const entered = admin.add(imap) as ImapPasswordAccountConfig;
+  const session = (account: ImapPasswordAccountConfig, servers?: string) =>
+    new ImapSession(account, { get: async () => ({ password: 'x', accountHint: 'w@x.test', servers, updatedAt: '' }) });
+  await assert.rejects(session({ ...entered, smtpHost: 'b.test' }, passwordServers(entered)).verify(), code('MISSING_PASSWORD'));
+  // Without the key the password cannot be deleted, so the server stays
+  const keyless = new AccountAdmin({ accounts: store, audit, credentials: null, actor: 'test', lockPath: dbPath });
+  await assert.rejects(keyless.update('work', { imapHost: 'b.test' }), code('MISSING_MASTER_KEY'));
+  // A change that is refused in the end gives the password back
+  await credentials.set('work', { password: 'kept', updatedAt: '' });
+  await assert.rejects(credentials.deleteThen('work', () => { throw new Error('refused'); }), /refused/);
+  assert.equal((await credentials.get('work'))!.password, 'kept');
+  // An earlier version allowed any credential key
+  admin.add(gmail('odd', { credentialKey: 'cert:firm' }));
+  const firm = admin.add({ alias: 'firm', provider: 'graph_app_cert', email: 'f@x.test' });
+  assert.equal('credentialKey' in firm && firm.credentialKey, 'cert:firm-cert');
   await credentials.set('work', { password: 'secret', updatedAt: '' });
   const { version } = store.getStored('work');
   // As imap-password does it, at the worst moment

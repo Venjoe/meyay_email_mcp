@@ -13,7 +13,7 @@ import { loadConfig } from '../dist/config.js';
 import { AccountStore } from '../dist/db/account-store.js';
 import { openDatabase } from '../dist/db/database.js';
 import { loadEnvFile } from '../dist/env.js';
-import { ImapSession } from '../dist/providers/imap-session.js';
+import { ImapSession, passwordServers } from '../dist/providers/imap-session.js';
 import { importAccounts } from '../dist/services/account-admin.js';
 
 function readHidden(prompt) {
@@ -58,7 +58,7 @@ try {
   // Providers display app passwords in groups separated by spaces
   const password = (await readHidden(`App password for ${account.email} (not shown): `)).replace(/\s+/g, '');
   if (!password) throw new Error('No password entered. Nothing was saved.');
-  const credential = { password, accountHint: account.email, updatedAt: new Date().toISOString() };
+  const credential = { password, servers: passwordServers(account), accountHint: account.email, updatedAt: new Date().toISOString() };
   console.error(`Signing in to ${account.imapHost} and ${account.smtpHost} ...`);
   await new ImapSession(account, { get: async () => credential }).verify();
   await new EncryptedCredentialStore(config.credentialsFilePath, config.credentialsMasterKey).set(
