@@ -48,7 +48,8 @@ const failure = (err: unknown) =>
 /** Accepts an ID with or without dashes or braces and returns it in the usual form. */
 export function parseEntraId(id: string): string {
   const parts = /^\{?([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})\}?$/i.exec(id.trim());
-  if (!parts) throw new AppError('INVALID_ID', `Not a tenant or client ID: ${id}`, 400);
+  // Without quoting it, since it could be a client secret
+  if (!parts) throw new AppError('INVALID_ID', 'A tenant or client ID looks like 11111111-2222-3333-4444-555555555555.', 400);
   return parts.slice(1).join('-').toLowerCase();
 }
 
@@ -61,6 +62,8 @@ export class SignIns {
   private readonly connect: (account: AccountConfig) => Connection;
   private readonly verifyPassword: (account: ImapPasswordAccountConfig, credential: StoredCredential) => Promise<void>;
   private readonly flows = new Map<string, Flow>();
+  /** Counts the sign-ins started with Microsoft, whose codes can arrive in another order. */
+  private readonly started = new Map<string, number>();
 
   constructor(options: {
     accounts: AccountStore;
@@ -244,7 +247,12 @@ export class SignIns {
   /** The code for the page of Microsoft. `finished` ends when the person has entered it, or it expired. */
   async startMicrosoft(alias: string, operator: Operator, seenVersion?: string) {
     const account = this.find(alias, 'graph_delegated_oauth', seenVersion);
+    const turn = (this.started.get(account.config.alias) ?? 0) + 1;
+    this.started.set(account.config.alias, turn);
     const code = await requestDeviceCode(account.config);
+    if (this.started.get(account.config.alias) !== turn) {
+      throw new AppError('SIGN_IN_NOT_FOUND', 'This sign-in was replaced by a newer one.', 409);
+    }
     const { id, flow } = this.open(account, operator, code.expiresAt);
     const finished = this.complete(flow, 'microsoft', () => awaitDeviceCode(account.config, code, account.config.email, flow.abort.signal));
     return { id, userCode: code.userCode, verificationUri: code.verificationUri, expiresAt: new Date(code.expiresAt).toISOString(), finished };

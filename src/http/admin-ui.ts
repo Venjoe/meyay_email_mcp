@@ -1092,7 +1092,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
             '<form id="siForm"><div class="row">' +
             '<div class="col field"><label for="siTenant">租户 ID</label><input id="siTenant" type="text" required value="' + esc(accountValue(a, 'tenantId')) + '"></div>' +
             '<div class="col field"><label for="siClient">应用程序（客户端）ID</label><input id="siClient" type="text" required value="' + esc(accountValue(a, 'clientId')) + '"></div>' +
-            '</div><button class="btn btn-primary" id="siEnable">验证并启用</button></form>');
+            '</div><button class="btn btn-primary" id="siEnable">验证并启用</button></form>' + (res.inUse ? '<p>证书已过期或想换一个：</p><button class="btn btn-warn" id="siRenew">生成新证书</button>' : ''));
       $('siCopy').addEventListener('click', (e) => copyFrom('siPem', e.currentTarget));
       $('siSave').addEventListener('click', () => {
         const link = document.createElement('a');
@@ -1101,10 +1101,8 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
       });
-      if (isRunning) {
-        $('siRenew').addEventListener('click', () => load(true));
-        return;
-      }
+      if (res.inUse) $('siRenew').addEventListener('click', () => load(true));
+      if (isRunning) return;
       $('siForm').addEventListener('submit', (e) => {
         e.preventDefault();
         signInStep($('siEnable'), async (now) => {

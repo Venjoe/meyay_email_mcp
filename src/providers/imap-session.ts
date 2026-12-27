@@ -60,6 +60,9 @@ export function checkImapReadiness(
     : { ok: true, detail: 'App password present (encrypted)' };
 }
 
+/** Answers to a login that say nothing about the password (RFC 5530). */
+const TEMPORARY = ['UNAVAILABLE', 'INUSE', 'LIMIT', 'SERVERBUG'];
+
 export class ImapSession implements MailSession {
   private readonly account: ImapPasswordAccountConfig;
   private readonly store: PasswordStore | null;
@@ -138,7 +141,8 @@ export class ImapSession implements MailSession {
     try {
       await client.connect();
     } catch (err) {
-      if ((err as { authenticationFailed?: boolean }).authenticationFailed) throw await this.rejectPassword(password, 'imap');
+      const { authenticationFailed, serverResponseCode = '' } = err as { authenticationFailed?: boolean; serverResponseCode?: string };
+      if (authenticationFailed && !TEMPORARY.includes(serverResponseCode)) throw await this.rejectPassword(password, 'imap');
       throw err;
     }
     await this.mark(password, 'imap', false);

@@ -192,7 +192,7 @@ test('a refused app password is marked, until it works or another one is entered
 });
 
 test('Microsoft: the page shows a code, and only the right mailbox is stored', async (t) => {
-  const { call, credentials, version, accountAdmin, adminStore } = await setup(t);
+  const { call, credentials, version, accountAdmin, adminStore, signIns } = await setup(t);
   accountAdmin('test').add({ alias: 'hot', provider: 'graph_delegated_oauth', email: 'me@hotmail.test', clientId: 'app' });
   const realTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', ((fn: () => void, ms: number, ...args: []) => realTimeout(fn, Math.min(ms, 5), ...args)) as never);
@@ -225,6 +225,13 @@ test('Microsoft: the page shows a code, and only the right mailbox is stored', a
   assert.equal((await settled(() => call('GET', `/accounts/hot/sign-in/${right.id}`))).status, 'done');
   assert.equal((await credentials.get('hot'))!.refreshToken, 'rt');
   assert.equal((await call('GET', `/accounts/hot/sign-in/${wrong.id}`)).status, 404);
+
+  // A code that arrives late does not replace the newer sign-in
+  const late = signIns.startMicrosoft('hot', { actor: 'test', isAllowed: () => true });
+  const newer = signIns.startMicrosoft('hot', { actor: 'test', isAllowed: () => true });
+  await assert.rejects(late, { code: 'SIGN_IN_NOT_FOUND' });
+  await (await newer).finished;
+  assert.equal(signIns.status('hot', (await newer).id).status, 'done');
 
   // Whoever was logged out meanwhile stores nothing
   await credentials.delete('hot');
@@ -362,7 +369,9 @@ test('a certificate counts only after it opened the mailbox', async (t) => {
   const ids = { tenantId: '11111111-2222-3333-4444-555555555555', clientId: 'AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee' };
   const enable = (print: string, more: object = {}) =>
     call('POST', '/accounts/org/certificate/enable', { version: version('org'), ...ids, thumbprint: print, ...more });
-  assert.equal((await enable(created.thumbprint, { tenantId: 'x' })).body.code, 'INVALID_ID');
+  const secret = await enable(created.thumbprint, { tenantId: SECRET });
+  assert.equal(secret.body.code, 'INVALID_ID');
+  assert.ok(!secret.body.message.includes(SECRET));
   mailbox.ok = false;
   const refused = await enable(created.thumbprint);
   assert.deepEqual([refused.body.code, accounts.get('org').enabled], ['CERTIFICATE_REFUSED', false]);
