@@ -177,15 +177,18 @@ export class SignIns {
       throw err;
     }
     let added: AccountConfig | undefined;
-    try {
-      await this.store().set(account.credentialKey, credential, () => {
+    await this.store().set(
+      account.credentialKey,
+      credential,
+      () => {
         this.assertAllowed(operator);
-        added = admin.add(input);
-      });
-    } catch (err) {
-      if (added) await admin.remove(added.alias);
-      throw err;
-    }
+        // Somebody else may have taken the name or its credential key meanwhile
+        admin.draft(input);
+      },
+      () => {
+        added = admin.add({ ...input, credentialKey: account.credentialKey });
+      }
+    );
     this.record(operator, account.alias, 'password');
     return added!;
   }
@@ -305,6 +308,8 @@ export class SignIns {
   ): Promise<AccountConfig> {
     const { config } = this.find(alias, 'graph_app_cert', seenVersion);
     const settings = { tenantId: parseEntraId(ids.tenantId), clientId: parseEntraId(ids.clientId) };
+    // Another account with this key would get the new certificate too, which its app does not know
+    this.assertUnshared({ ...config, ...settings });
     try {
       const stored = config.credentialKey ? await this.store().get(config.credentialKey) : null;
       const waiting = stored?.next?.certificate ?? stored?.certificate;

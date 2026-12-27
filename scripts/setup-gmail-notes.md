@@ -33,7 +33,7 @@ Without the console, the CLI asks for the contents of the JSON file, shows Googl
 docker compose exec meyay-email-mcp meyay-email-mcp account sign-in gmail
 ```
 
-With the npm package, `meyay-email-mcp account sign-in gmail --client client_secret_XXXX.json` reads the file. When you sign in again later, the file is not needed.
+With the npm package, `meyay-email-mcp account sign-in gmail --client client_secret_XXXX.json` reads the file. When you sign in again later, the file is not needed, except once if a version before `account sign-in` stored the client.
 
 Nothing is saved if you sign in with a different account or do not grant the Gmail permission. Check the result; no restart is needed:
 

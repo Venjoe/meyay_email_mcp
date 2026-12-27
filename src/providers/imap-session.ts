@@ -1,6 +1,6 @@
 import { ImapFlow } from 'imapflow';
 import SMTPConnection from 'nodemailer/lib/smtp-connection';
-import type { EncryptedCredentialStore } from '../auth/crypto-store.js';
+import type { EncryptedCredentialStore, MailServer } from '../auth/crypto-store.js';
 import { signInHint } from '../auth/graph-auth.js';
 import { AppError, type ImapPasswordAccountConfig, type Readiness } from '../types.js';
 import { sendResultUnknown } from './shared.js';
@@ -66,7 +66,7 @@ export class ImapSession implements MailSession {
   private client: ImapFlow | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private idleTimer: NodeJS.Timeout | undefined;
-  private isMarked = false;
+  private refusedBy: MailServer[] = [];
   private authFailure: { password: string; until: number } | null = null;
 
   constructor(account: ImapPasswordAccountConfig, store: PasswordStore | null) {
@@ -84,19 +84,22 @@ export class ImapSession implements MailSession {
     if (this.authFailure?.password === credential.password && Date.now() < this.authFailure.until) {
       throw this.authError();
     }
-    this.isMarked = credential.refusedAt !== undefined;
+    this.refusedBy = credential.refusedBy ?? [];
     return credential.password;
   }
 
   /** Keeps whether the server refuses the password, so that the web console can tell which accounts need a person. */
-  private async mark(password: string, refused: boolean): Promise<void> {
-    if (this.isMarked === refused || !this.store?.update) return;
-    this.isMarked = refused;
+  private async mark(password: string, server: MailServer, refused: boolean): Promise<void> {
+    if (this.refusedBy.includes(server) === refused || !this.store?.update) return;
+    const change = (list: MailServer[]) => [...list.filter((other) => other !== server), ...(refused ? [server] : [])];
+    this.refusedBy = change(this.refusedBy);
     await this.store
       .update(this.account.credentialKey, async (current) => {
         // Not one that was entered meanwhile
         if (current?.password !== password) return { result: null };
-        return { next: { ...current, refusedAt: refused ? new Date().toISOString() : undefined }, result: null };
+        const refusedBy = change(current.refusedBy ?? []);
+        const refusal = refusedBy.length > 0 ? { refusedAt: current.refusedAt ?? new Date().toISOString(), refusedBy } : { refusedAt: undefined, refusedBy: undefined };
+        return { next: { ...current, ...refusal }, result: null };
       })
       .catch(() => {});
   }
@@ -110,8 +113,8 @@ export class ImapSession implements MailSession {
     );
   }
 
-  private async rejectPassword(password: string): Promise<AppError> {
-    await this.mark(password, true);
+  private async rejectPassword(password: string, server: MailServer): Promise<AppError> {
+    await this.mark(password, server, true);
     this.authFailure = { password, until: Date.now() + AUTH_RETRY_MS };
     return this.authError();
   }
@@ -135,10 +138,10 @@ export class ImapSession implements MailSession {
     try {
       await client.connect();
     } catch (err) {
-      if ((err as { authenticationFailed?: boolean }).authenticationFailed) throw await this.rejectPassword(password);
+      if ((err as { authenticationFailed?: boolean }).authenticationFailed) throw await this.rejectPassword(password, 'imap');
       throw err;
     }
-    await this.mark(password, false);
+    await this.mark(password, 'imap', false);
     // Without these, moving means "copy, then permanently delete", and new message IDs stay unknown
     if (!client.capabilities.has('MOVE') || !client.capabilities.has('UIDPLUS')) {
       client.close();
@@ -217,13 +220,15 @@ export class ImapSession implements MailSession {
           if (connectError) return reject(connectError);
           connection.login({ user: email, pass: password } as never, (loginError) => {
             if (loginError) return reject(loginError);
-            task(connection).then(resolve, reject);
+            this.mark(password, 'smtp', false)
+              .then(() => task(connection))
+              .then(resolve, reject);
           });
         });
       });
     } catch (err) {
       const { code, responseCode } = err as { code?: string; responseCode?: number };
-      if (code === 'EAUTH' && responseCode && responseCode >= 500) throw await this.rejectPassword(password);
+      if (code === 'EAUTH' && responseCode && responseCode >= 500) throw await this.rejectPassword(password, 'smtp');
       throw err;
     } finally {
       connection.close();

@@ -391,7 +391,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const input = { ...settings, alias, provider };
     if (provider === 'imap_password') {
       limitSignIns(req);
-      const account = await options.signIns.addWithPassword(input, password ?? '', operator(req));
+      const account = await options.signIns.addWithPassword(input, password ?? '', operator(req, res));
       res.status(201).json({ account, signInStep: signInStep(account) });
       return;
     }
@@ -426,9 +426,10 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   // ---- Signing in to mailboxes ----
 
-  function operator(req: AuthedRequest): Operator {
+  /** With `res`, closing the dialog or the page before the answer also ends the permission. */
+  function operator(req: AuthedRequest, res?: Response): Operator {
     const { username, tokenSha256 } = req.adminSession!;
-    return { actor: `web:${username}`, isAllowed: () => options.adminStore.hasSession(tokenSha256) };
+    return { actor: `web:${username}`, isAllowed: () => !res?.destroyed && options.adminStore.hasSession(tokenSha256) };
   }
 
   function limitSignIns(req: AuthedRequest): void {
@@ -439,7 +440,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.post('/api/accounts/:alias/password', requireSession(false), async (req: AuthedRequest, res: Response) => {
     const { version, password } = parseBody(passwordSchema, req.body);
     limitSignIns(req);
-    await options.signIns.savePassword(String(req.params.alias), password, operator(req), version);
+    await options.signIns.savePassword(String(req.params.alias), password, operator(req, res), version);
     res.json({ ok: true });
   });
 
@@ -484,7 +485,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.post('/api/accounts/:alias/certificate/enable', requireSession(false), async (req: AuthedRequest, res: Response) => {
     const { version, ...ids } = parseBody(enableCertificateSchema, req.body);
     limitSignIns(req);
-    res.json({ account: await options.signIns.enableCertificate(String(req.params.alias), ids, operator(req), version) });
+    res.json({ account: await options.signIns.enableCertificate(String(req.params.alias), ids, operator(req, res), version) });
   });
 
   /**

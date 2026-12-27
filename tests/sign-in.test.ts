@@ -90,7 +90,7 @@ const settled = async (call: () => Promise<Reply>) => {
 };
 
 test('an app password is stored only after it worked, and appears nowhere', async (t) => {
-  const { call, accounts, credentials, version, actions, dir, origin, realFetch } = await setup(t);
+  const { call, accounts, credentials, version, actions, dir, origin, realFetch, signIns } = await setup(t);
   const logged = t.mock.method(console, 'error', () => {});
   const settings = { email: 'me@x.test', imapHost: 'imap.x.test', smtpHost: 'smtp.x.test' };
   const add = (password?: string) => call('POST', '/accounts', { alias: 'work', provider: 'imap_password', settings, password });
@@ -119,6 +119,13 @@ test('an app password is stored only after it worked, and appears nowhere', asyn
   assert.equal((await second()).status, 500);
   failing.mock.restore();
   assert.deepEqual(accounts.list().map((a) => a.alias), ['work']);
+  // The name is taken while the password is being checked
+  const input = { ...settings, alias: 'late', provider: 'imap_password', email: 'work@x.test' };
+  const taken = signIns.addWithPassword(input, SECRET, { actor: 'test', isAllowed: () => true });
+  accounts.add({ ...accounts.get('work'), alias: 'late', email: 'c@x.test', credentialKey: 'other', enabled: false });
+  await assert.rejects(taken);
+  assert.equal(credentials.has('late'), false);
+  accounts.remove('late');
 
   // A broken request, of which the parser quotes a part
   const broken = await realFetch(`${origin}/admin/api/accounts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: `{"password": ${SECRET}` });
@@ -132,19 +139,55 @@ test('an app password is stored only after it worked, and appears nowhere', asyn
   assert.ok(attempts.some((res) => res.body.code === 'TOO_MANY_SIGN_INS'));
 });
 
+test('closing the dialog while the password is checked adds nothing', async (t) => {
+  const { accounts, credentials, signIns, origin, realFetch, call } = await setup(t);
+  let checking!: () => void;
+  let finish!: () => void;
+  const isChecking = new Promise<void>((resolve) => (checking = resolve));
+  const ended = new Promise<unknown>((resolve) => {
+    const add = signIns.addWithPassword.bind(signIns);
+    signIns.addWithPassword = async (input, password, operator) => {
+      checking();
+      await new Promise<void>((done) => (finish = done));
+      const result = add(input, password, operator);
+      result.then(resolve, resolve);
+      return result;
+    };
+  });
+  const session = await call('POST', '/auth/login', { username: 'admin', password: 'LongEnough#1' });
+  const abort = new AbortController();
+  const adding = realFetch(`${origin}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: session.cookie.split(';')[0], 'X-CSRF-Token': session.body.csrfToken },
+    body: JSON.stringify({ alias: 'work', provider: 'imap_password', settings: { email: 'a@x.test', imapHost: 'i.test', smtpHost: 's.test' }, password: SECRET }),
+    signal: abort.signal,
+  });
+  await isChecking;
+  abort.abort();
+  await assert.rejects(adding);
+  // The server needs a moment to notice
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  finish();
+  assert.equal(((await ended) as AppError).code, 'SESSION_EXPIRED');
+  assert.deepEqual([accounts.list().length, credentials.has('work')], [0, false]);
+});
+
 test('a refused app password is marked, until it works or another one is entered', async (t) => {
   const { credentials, accounts, accountAdmin } = await setup(t);
   const account = accountAdmin('test').add({ alias: 'work', provider: 'imap_password', email: 'w@x.test', imapHost: '127.0.0.1', smtpHost: 'x.test' }) as ImapPasswordAccountConfig;
   assert.equal(accounts.list().length, 1);
   await credentials.set('work', { password: 'p', accountHint: 'w@x.test', updatedAt: '' });
-  const session = new ImapSession(account, credentials) as unknown as { password(): Promise<string>; rejectPassword(p: string): Promise<Error>; mark(p: string, refused: boolean): Promise<void> };
+  const session = new ImapSession(account, credentials) as unknown as { password(): Promise<string>; rejectPassword(p: string, server: string): Promise<Error>; mark(p: string, server: string, refused: boolean): Promise<void> };
   await session.password();
-  assert.match((await session.rejectPassword('p')).message, /account sign-in work/);
+  assert.match((await session.rejectPassword('p', 'smtp')).message, /account sign-in work/);
   assert.ok((await credentials.get('work'))!.refusedAt);
-  await session.mark('p', false);
+  // Reading mail still works, but sending does not
+  await session.mark('p', 'imap', false);
+  assert.ok((await credentials.get('work'))!.refusedAt);
+  await session.mark('p', 'smtp', false);
   assert.equal((await credentials.get('work'))!.refusedAt, undefined);
   await credentials.set('work', { password: 'new', accountHint: 'w@x.test', updatedAt: '' });
-  await session.mark('p', true);
+  await session.mark('p', 'imap', true);
   assert.equal((await credentials.get('work'))!.refusedAt, undefined);
 });
 
@@ -309,7 +352,7 @@ test('a sign-in asks for what it needs, and a refused one is tried again by the 
 });
 
 test('a certificate counts only after it opened the mailbox', async (t) => {
-  const { call, accounts, credentials, version, accountAdmin, mailbox } = await setup(t);
+  const { call, accounts, credentials, version, accountAdmin, mailbox, signIns } = await setup(t);
   accountAdmin('test').add({ alias: 'org', provider: 'graph_app_cert', email: 'me@org.test' });
   const get = async (renew?: boolean) => (await call('POST', '/accounts/org/certificate', { version: version('org'), renew })).body;
   const created = await get();
@@ -335,6 +378,12 @@ test('a certificate counts only after it opened the mailbox', async (t) => {
     { code: 'SESSION_EXPIRED' }
   );
   assert.equal((accounts.get('org') as GraphAppCertAccountConfig).tenantId, ids.tenantId);
+
+  // Another account that uses the same key would lose its certificate
+  accounts.add({ ...accounts.get('org'), alias: 'standby', enabled: false } as AccountConfig);
+  const other = signIns.enableCertificate('org', { ...ids, clientId: ids.tenantId, thumbprint: created.thumbprint }, { actor: 'test', isAllowed: () => true });
+  await assert.rejects(other, { code: 'SIGN_IN_SHARED' });
+  accounts.remove('standby');
 
   const renewed = await get(true);
   assert.equal(renewed.inUse, false);

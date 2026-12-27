@@ -874,6 +874,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
 
   function closeAccountModal() {
     $('afPassword').value = '';
+    if (state.adding) state.adding.abort();
     hide($('accountModal'));
   }
 
@@ -934,7 +935,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
   function openSignInModal(entry) {
     closeSignInModal();
     const { alias, email, provider } = entry.account;
-    state.signIn = { entry, path: '/accounts/' + encodeURIComponent(alias) };
+    state.signIn = { entry, path: '/accounts/' + encodeURIComponent(alias), abort: new AbortController() };
     $('signInTitle').textContent = '登录：' + alias + '（' + email + '）';
     $('signInOut').textContent = entry.signInStep;
     signInAlert('', 'ok');
@@ -945,6 +946,8 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
   function closeSignInModal() {
     const current = state.signIn;
     state.signIn = null;
+    // The server saves nothing for a request that was given up
+    if (current) current.abort.abort();
     // Also removes what was typed
     $('signInBody').innerHTML = '';
     hide($('signInModal'));
@@ -1005,7 +1008,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     $('siForm').addEventListener('submit', (e) => {
       e.preventDefault();
       signInStep($('siGo'), async (current) => {
-        await api(current.path + '/password', { method: 'POST', body: JSON.stringify({ version, password: $('siPassword').value }) });
+        await api(current.path + '/password', { method: 'POST', body: JSON.stringify({ version, password: $('siPassword').value }), signal: current.abort.signal });
         await signedIn(current);
       });
     });
@@ -1063,8 +1066,17 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     const a = entry.account;
     $('signInBody').innerHTML = '<p>证书由服务器生成，私钥加密保存在服务器上，不会显示。</p><button class="btn btn-primary" id="siGo">显示证书</button><div id="siCert"></div>';
     const load = (renew) => signInStep($('siGo'), async (current) => {
-      const res = await api(current.path + '/certificate', { method: 'POST', body: JSON.stringify({ version: entry.version, renew }) });
+      const res = await api(current.path + '/certificate', { method: 'POST', body: JSON.stringify({ version: entry.version, renew }) }).catch((err) => {
+        if (err.code !== 'CERTIFICATE_UNKNOWN') throw err;
+        return null;
+      });
       if (state.signIn !== current) return;
+      if (!res) {
+        hide($('siGo'));
+        $('siCert').innerHTML = '<p>这个账户只保存了私钥，没有对应的证书。可以生成一对新的，旧私钥会一直用到新证书启用为止。</p><button class="btn btn-warn" id="siRenew">生成新证书</button>';
+        $('siRenew').addEventListener('click', () => load(true));
+        return;
+      }
       // Older accounts get a place for the key at this moment, which counts as a change
       entry.version = res.version;
       hide($('siGo'));
@@ -1099,6 +1111,7 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
           await api(now.path + '/certificate/enable', {
             method: 'POST',
             body: JSON.stringify({ version: entry.version, tenantId: $('siTenant').value, clientId: $('siClient').value, thumbprint: res.thumbprint }),
+            signal: now.abort.signal,
           });
           await signedIn(now);
         });
@@ -1334,6 +1347,8 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
     }
     const autoCcSelf = $('afAutoCc').checked;
     if (!account || account.autoCcSelf !== autoCcSelf) settings.autoCcSelf = autoCcSelf;
+    const adding = account ? null : new AbortController();
+    state.adding = adding;
     try {
       if (account && Object.keys(settings).length === 0) {
         closeAccountModal();
@@ -1346,13 +1361,15 @@ npm run admin -- network set --bind-ip 100.64.0.10 --port 3840</pre>
       $('saveAccountBtn').textContent = password && !account ? '正在验证…' : '保存中…';
       const res = account
         ? await api('/accounts/' + encodeURIComponent(alias), { method: 'PATCH', body: JSON.stringify({ version: entry.version, settings }) })
-        : await api('/accounts', { method: 'POST', body: JSON.stringify({ alias, provider, settings, password }) });
+        : await api('/accounts', { method: 'POST', body: JSON.stringify({ alias, provider, settings, password }), signal: adding.signal });
       closeAccountModal();
       await loadAll();
       const saved = state.accounts.find((a) => a.account.alias === alias);
       if (saved && (account ? res.passwordDeleted : provider !== 'imap_password')) openSignInModal(saved);
       flash(account ? '账户已更新并立即生效。' : '已添加账户：' + alias);
     } catch (err) {
+      // The dialog was closed, which also stops the server
+      if (err.name === 'AbortError') return;
       if (err.code === 'ACCOUNT_CHANGED' || err.code === 'ACCOUNT_NOT_FOUND') {
         // Saving again would only repeat this: start from what the account is now
         closeAccountModal();

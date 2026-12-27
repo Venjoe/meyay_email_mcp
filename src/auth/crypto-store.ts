@@ -5,6 +5,8 @@ import { AppError } from '../types.js';
 import type { CertificatePair } from './certificate.js';
 import { withFileLock } from './file-lock.js';
 
+export type MailServer = 'imap' | 'smtp';
+
 export interface StoredCredential {
   /** Set for OAuth accounts. */
   refreshToken?: string;
@@ -20,6 +22,8 @@ export interface StoredCredential {
   updatedAt: string;
   /** Set while the mail server or the sign-in service refuses it, so that a person has to sign in again. */
   refusedAt?: string;
+  /** IMAP accounts only: which of the two servers refuse the password. */
+  refusedBy?: MailServer[];
   accountHint?: string;
   /** Google only: its token endpoint requires the OAuth client's ID and secret with every refresh. */
   clientId?: string;
@@ -126,15 +130,23 @@ export class EncryptedCredentialStore {
     });
   }
 
-  /** `check` can still refuse by throwing at the last moment, when nobody else can change an entry. */
-  async set(key: string, credential: StoredCredential, check?: () => void): Promise<void> {
+  /**
+   * `check` can still refuse by throwing at the last moment, when nobody else can change an entry. `then` runs
+   * after the entry was written. If it fails, everything is as before.
+   */
+  async set(key: string, credential: StoredCredential, check?: () => void, then?: () => void): Promise<void> {
     return this.withLock(async () => {
       await withFileLock(this.filePath, async () => {
         // First, so that nothing is done by `check` if the file cannot be read
         const map = this.readMapSync();
         check?.();
-        map[key] = credential;
-        this.writeMapAtomicSync(map);
+        this.writeMapAtomicSync({ ...map, [key]: credential });
+        try {
+          then?.();
+        } catch (err) {
+          this.writeMapAtomicSync(map);
+          throw err;
+        }
       });
     });
   }
