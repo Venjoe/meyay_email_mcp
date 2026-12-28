@@ -76,7 +76,8 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
     const text = Buffer.from(given, 'base64').toString();
     return tokens.some((token) => (checksAddress ? given === xoauth2(token) : text.includes(`Bearer ${token}\x01`)));
   };
-  const state = { deleted: false, gone: false };
+  /** UIDs of the messages in the inbox. `beforeSearchReply` runs while a client waits for the result of a search. */
+  const state = { inbox: new Set([5, 6]), marked: new Set<number>(), beforeSearchReply: undefined as (() => Promise<void>) | undefined };
   const imapPort = await listen(t, security === 'tls', '* OK ready', (line, reply, isSecure) => {
     imap.push(`${isSecure ? 'tls' : 'plain'} ${line.replace(/^\S+ /, '')}`);
     const [tag, ...words] = line.split(' ');
@@ -113,7 +114,7 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
         const headers = 'Message-ID: <m@x.test>\r\n\r\n';
         // The moved message in its new folder
         if (line.includes(' 9:* ')) reply(`* 2 FETCH (UID 9 FLAGS () BODY[HEADER.FIELDS (Message-ID)] {${headers.length}}\r\n${headers})`);
-        else if (!state.gone) reply(`* 1 FETCH (UID 5 FLAGS (${state.deleted ? '\\Deleted' : ''}) BODY[HEADER.FIELDS (Message-ID)] {${headers.length}}\r\n${headers})`);
+        else if (state.inbox.has(5)) reply(`* 1 FETCH (UID 5 FLAGS (${state.marked.has(5) ? '\\Deleted' : ''}) BODY[HEADER.FIELDS (Message-ID)] {${headers.length}}\r\n${headers})`);
         return ok();
       }
       case 'UID COPY':
@@ -122,14 +123,17 @@ async function mailServers(t: TestContext, { security = 'tls', offersStartTls = 
         reply('* STATUS Trash (UIDNEXT 9)');
         return ok();
       case 'UID SEARCH':
-        reply('* SEARCH');
-        return ok();
+        // The result is from before what another client does meanwhile
+        reply(`* SEARCH ${[...state.marked].join(' ')}`.trim());
+        void (state.beforeSearchReply?.() ?? Promise.resolve()).then(() => ok());
+        return;
       case 'UID STORE':
-        state.deleted = true;
+        state.marked.add(Number(words[2]));
         return ok();
+      // Without a UID this removes everything that is marked, whoever marked it
       case 'EXPUNGE':
       case 'UID EXPUNGE':
-        state.gone = true;
+        for (const uid of command === 'EXPUNGE' ? [...state.marked] : [Number(words[2])]) state.inbox.delete(uid);
         return ok();
       default:
         return ok();
@@ -294,7 +298,7 @@ test('signs in with an access token, and with a new one if it is refused', async
 
 for (const [capabilities, expected] of [
   ['UIDPLUS', ['UID COPY 5 Trash', 'UID STORE 5 +FLAGS (\\Deleted)', 'UID EXPUNGE 5']],
-  ['', ['STATUS', 'UID COPY 5 Trash', 'UID STORE 5 +FLAGS (\\Deleted)', 'EXPUNGE']],
+  ['', ['STATUS', 'UID COPY 5 Trash', 'UID STORE 5 +FLAGS (\\Deleted)']],
 ] as const) {
   test(`moves a message on a server with ${capabilities || 'neither MOVE nor UIDPLUS'}`, async (t) => {
     const { imap, state, session, account } = await mailServers(t, { capabilities });
@@ -302,10 +306,29 @@ for (const [capabilities, expected] of [
     const id = (path: string, uid: number) => Buffer.from(JSON.stringify([EMAIL, path, '7', uid])).toString('base64url');
     const moved = await provider.moveMessage(id('INBOX', 5), 'deleteditems');
     assert.equal(moved.newMessageId, id('Trash', 9));
-    assert.equal(state.gone, true);
+    // Without UIDPLUS the original stays, marked as deleted
+    assert.deepEqual([...state.inbox], capabilities ? [6] : [5, 6]);
     const sent = imap.map((line) => line.replace(/^tls /, '').replace(/ \(UIDNEXT\)$/, '')).filter((line) => /COPY|STORE|EXPUNGE|STATUS/.test(line));
     const unique = sent.filter((line, i) => line !== sent[i - 1]).map((line) => line.replace(/^STATUS.*/, 'STATUS').replace(/\.SILENT/, ''));
     assert.deepEqual(unique, expected);
     await assert.rejects(provider.getMessage(id('INBOX', 5), {}), hasCode('MESSAGE_NOT_FOUND'));
   });
 }
+
+test('without MOVE and UIDPLUS, a message that another client marks during a move is not removed', async (t) => {
+  const { imap, state, session, account } = await mailServers(t);
+  const provider = new ImapProvider(account(), session(), { defaultMaxChars: 1000 });
+  const other = session();
+  const markOther = () =>
+    other.run('update message', async (client) => {
+      await client.mailboxOpen('INBOX');
+      await client.messageFlagsAdd('6', ['\\Deleted'], { uid: true });
+    });
+  // The worst moment: the first client was just told that nothing else is marked
+  state.beforeSearchReply = markOther;
+  await provider.moveMessage(Buffer.from(JSON.stringify([EMAIL, 'INBOX', '7', 5])).toString('base64url'), 'deleteditems');
+  if (!state.marked.has(6)) await markOther();
+  assert.deepEqual([...state.marked].sort(), [5, 6]);
+  assert.deepEqual([...state.inbox], [5, 6]);
+  assert.ok(!imap.some((line) => /EXPUNGE|CLOSE/.test(line)));
+});

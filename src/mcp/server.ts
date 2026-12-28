@@ -45,7 +45,7 @@ async function runTool(fn: () => Promise<unknown>) {
 export function createEmailMcpServer(mailService: MailService, principal: ClientPrincipal): McpServer {
   const server = new McpServer({
     name: 'meyay-email-mcp',
-    version: '0.1.0',
+    version: '0.1.1',
   });
   const aliases = mailService.visibleAccounts(principal).filter((account) => account.enabled).map((account) => account.alias);
   const accountInput = z
