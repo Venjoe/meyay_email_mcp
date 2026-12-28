@@ -572,18 +572,11 @@ export class ImapProvider implements MailProvider {
       const message = `The message was copied to '${destination}', but the original could not be removed, so there are two now. Tell the user, and do not move it again.`;
       throw new AppError('MOVE_INCOMPLETE', message, 502);
     }
-    // Without UIDPLUS a server can only remove all marked messages, also those that another mail program has marked.
-    // If the original stays, the mark hides it here and in mail programs. The message has moved by now, so a
-    // failure from here on is none of the move
-    try {
-      // Some servers search only a part of a large folder and say so
-      let isPartial = false;
-      // The library's types leave `onMessageLimit` out
-      const options = { uid: true, onMessageLimit: () => void (isPartial = true) };
-      const marked = supports(client, 'UIDPLUS') ? [] : await client.search({ deleted: true }, options);
-      if (marked && !isPartial && marked.every((other) => other === uid)) await client.messageDelete(range, { uid: true });
-    } catch {
-      // It stays marked
+    // Without UIDPLUS a server can only remove all marked messages at once, also those that another mail program
+    // marks at that moment. So the original stays, and the mark hides it here and in most mail programs
+    if (supports(client, 'UIDPLUS')) {
+      // The message has moved by now, so a failure is none of the move: the original stays marked
+      await client.messageDelete(range, { uid: true }).catch(() => false);
     }
     return copied;
   }

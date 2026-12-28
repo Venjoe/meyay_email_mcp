@@ -61,7 +61,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
   const allFolders = [...FOLDERS, ...extraFolders];
   t.mock.method(console, 'error', () => {});
   const folders = new Map(allFolders.map(([path]) => [path, [] as Stored[]]));
-  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseSearch: false, limitSearch: false, ignoresHeaders: false, refuseAll: false, fetchLimit: Infinity, hidesStructure: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
+  const state = { nextUid: 1, uidValidity: 7n, savesSent: false, refuseMoves: false, refuseFlags: false, refuseDelete: false, ignoresHeaders: false, refuseAll: false, fetchLimit: Infinity, hidesStructure: false, smtp: 'ok' as 'ok' | 'unknown' | 'refused' | 'partial' };
   const searches: SearchObject[] = [];
   const outgoing: Array<{ envelope: SmtpEnvelope; message: string }> = [];
   const add = (path: string, raw: string, flags: string[] = [], date = new Date('2026-12-20T10:00:00Z')) => {
@@ -111,9 +111,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
       client.mailbox = { path, uidValidity: state.uidValidity };
       return client.mailbox;
     },
-    search: async (query: SearchObject, options?: { onMessageLimit?: () => void }) => {
-      if (state.limitSearch) options?.onMessageLimit?.();
-      if (state.refuseSearch) throw new Error('no');
+    search: async (query: SearchObject) => {
       searches.push({ ...query, seq: open });
       const max = query.uid ? Number(String(query.uid).split(':')[1]) : Infinity;
       const messageId = query.header?.['Message-ID'];
@@ -151,6 +149,7 @@ function fakeMailbox(t: TestContext, { extraFolders = [], extensions = ['MOVE', 
     messageCopy: async (range: string, destination: string) => transfer(range, destination, false),
     // As a server does it: without UIDPLUS this removes everything that is marked
     messageDelete: async (range: string) => {
+      if (state.refuseDelete) throw new Error('no');
       for (const m of hasUidPlus ? pick(range) : folders.get(open)!.filter((other) => other.flags.has('\\Deleted'))) {
         folders.get(open)!.splice(folders.get(open)!.indexOf(m), 1);
       }
@@ -538,16 +537,20 @@ for (const [extensions, ignoresHeaders] of [[['UIDPLUS'], false], [['MOVE'], fal
     add('Archive', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
     const moved = await provider.moveMessage(id, 'archive');
     assert.equal((await provider.getMessage(moved.newMessageId, {})).subject, 'one');
-    assert.deepEqual([folders.get('INBOX')!.length, folders.get('Archive')!.length], [0, 2]);
+    // Without MOVE and UIDPLUS the original stays, marked as deleted
+    const count = (path: string) => folders.get(path)!.filter((m) => !m.flags.has('\\Deleted')).length;
+    assert.deepEqual([count('INBOX'), count('Archive')], [0, 2]);
+    assert.equal(folders.get('INBOX')!.length, extensions.length === 0 ? 1 : 0);
+    assert.deepEqual((await provider.listMessages({})).messages, []);
     await assert.rejects(provider.getMessage(id, {}), hasCode('MESSAGE_NOT_FOUND'));
     const back = await provider.moveMessage(moved.newMessageId, 'INBOX');
     assert.equal((await provider.getMessage(back.newMessageId, {})).subject, 'one');
 
     const draft = await provider.createDraft({ to: ['a@x.test'], subject: 's', body: 'b', bodyType: 'text' }, false);
     const updated = await provider.updateDraft(draft.draftId, { body: 'c' }, false);
-    assert.equal(folders.get('Draft')!.length, 1);
+    assert.equal(count('Draft'), 1);
     await provider.sendDraft(updated.draftId);
-    assert.deepEqual([folders.get('Draft')!.length, folders.get('Sent')!.length, folders.get('Trash')!.length], [0, 1, 2]);
+    assert.deepEqual([count('Draft'), count('Sent'), count('Trash')], [0, 1, 2]);
     // Without a Message-ID the new ID is unknown, which is no failure
     const nameless = await provider.moveMessage(add('INBOX', mail({ Subject: 'two' })), 'archive');
     assert.equal(nameless.newMessageId === '', !extensions.some((name) => name === 'UIDPLUS'));
@@ -573,20 +576,13 @@ test('a draft that was saved but not found is not reported as unsaved', async (t
 });
 
 test('a move whose cleaning up fails is still a move', async (t) => {
-  const { provider, folders, state, add } = fakeMailbox(t, { extensions: [] });
-  const id = add('INBOX', mail({ Subject: 'one', 'Message-ID': '<one@x.test>' }));
-  state.refuseSearch = true;
+  const { provider, folders, state, add } = fakeMailbox(t, { extensions: ['UIDPLUS'] });
+  const id = add('INBOX', mail({ Subject: 'one' }));
+  state.refuseDelete = true;
   const moved = await provider.moveMessage(id, 'archive');
   assert.equal((await provider.getMessage(moved.newMessageId, {})).subject, 'one');
+  assert.equal(folders.get('INBOX')!.length, 1);
   await assert.rejects(provider.getMessage(id, {}), hasCode('MESSAGE_NOT_FOUND'));
-});
-
-test('nothing is expunged after an incomplete search', async (t) => {
-  const { provider, folders, state, add } = fakeMailbox(t, { extensions: [] });
-  const id = add('INBOX', mail({ Subject: 'one' }));
-  state.limitSearch = true;
-  await provider.moveMessage(id, 'archive');
-  assert.deepEqual([folders.get('INBOX')!.length, folders.get('Archive')!.length], [1, 1]);
 });
 
 test('a server that only knows IMAP4rev2 moves by itself', async (t) => {

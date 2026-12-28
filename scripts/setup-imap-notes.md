@@ -97,7 +97,7 @@ API keys with an explicit account list also need the new alias. See `docs/ADMIN_
 | Topic | Behaviour |
 | --- | --- |
 | IDs | An ID contains the folder and the message's number in it. Moving a message gives it a new ID; `undo_move` works. |
-| Moving | Servers without `MOVE`, such as 163, get a copy, and the original is removed after the copy is confirmed. Servers without `UIDPLUS` can only remove all messages marked as deleted at once. If another mail program has marked some, the original is only marked too; this server and most mail programs hide it. |
+| Moving | Servers without `MOVE`, such as 163, get a copy, and the original is removed after the copy is confirmed. Servers that also lack `UIDPLUS` can only remove all messages marked as deleted at once, including those of other mail programs, so there the original is only marked as deleted. This server and most mail programs hide it, but it uses space until a mail program empties ("expunges" or "compacts") the folder. |
 | Unknown IDs | Without `UIDPLUS` the new ID is found by the `Message-ID` header. If a message has none, `newMessageId` is empty and `undo_move` is not possible. |
 | Drafts | `update_draft` saves a new version with a **new `draftId`** and moves the old one to the trash. |
 | Flags | Only `flagged` and `notFlagged`. `complete` and `categories` are refused. |
