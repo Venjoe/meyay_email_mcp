@@ -15,7 +15,7 @@ Claude ──> Cloudflare Access ──> cloudflared ──> Caddy ──> meyay
 
 - **Cloudflare Access** handles the sign-in (its *Managed OAuth*). Only the email addresses you list can sign in, and only claude.ai can receive the authorization.
 - **cloudflared** opens the connection from inside, so you open no port. It publishes `/mcp` only.
-- **Caddy** adds the API key of this server. The key never leaves your computer. Caddy and `cloudflared` talk over a Unix socket that other users cannot open: a local port would let every program on the computer read your mail without a key.
+- **Caddy** adds the API key of this server. The key never leaves your computer. Caddy and `cloudflared` talk over a Unix socket that only root and user ID 65532, which the two containers run as, can open. Do not use that ID for anything else. A local port would let every program on the computer read your mail without a key.
 
 Before you start, know that:
 
@@ -26,7 +26,7 @@ The examples use `mail-mcp.example.com`. Replace it with your own name.
 
 ## 1. Create an API key
 
-Give the key only the accounts and scopes that Claude needs, and an expiry date. The preset `assistant-agent` can read, move and trash mail and write drafts, but cannot send:
+Give the key only the accounts and scopes that Claude needs, and an expiry date. The preset `assistant-agent` can read, move, update and trash mail, write drafts, read policies and the audit log, and undo moves. It cannot send. Run this in the folder of the mail server, with your own account names after `--accounts`:
 
 ```bash
 docker compose exec meyay-email-mcp meyay-email-mcp key add claude-cloud \
@@ -77,7 +77,7 @@ MAIL_API_KEY=<API key from step 1>
 MAIL_SERVER=127.0.0.1:3840
 ```
 
-`MAIL_SERVER` is the `BIND_IP` and `PORT` of the mail server.
+`MAIL_SERVER` is the address and port at which this computer reaches the mail server: usually its `BIND_IP` and `PORT`, or `127.0.0.1` if `BIND_IP` is `0.0.0.0`.
 
 `compose.yml`:
 
@@ -124,7 +124,8 @@ services:
 http:// {
 	bind unix//sock/mcp.sock|0600
 	# Anthropic's outbound addresses: 160.79.104.0/21 and 153.61.208.0/20.
-	# Cloudflare sets Cf-Connecting-Ip itself, so a client cannot forge it.
+	# Cloudflare sets Cf-Connecting-Ip, so an outside client cannot forge it.
+	# This is an extra check: Anthropic's customers share these addresses.
 	@claude {
 		path /mcp
 		header_regexp Cf-Connecting-Ip ^(160\.79\.(10[4-9]|11[01])|153\.61\.(20[89]|21[0-9]|22[0-3]))\.[0-9]{1,3}$
@@ -186,14 +187,14 @@ curl -si -X POST https://mail-mcp.example.com/mcp | head -20
 ## Maintenance
 
 - **Disconnect at once:** `docker compose down` in the `mail-tunnel` folder. The private network keeps working.
-- **Renew the API key:** create a new one, change `mail-key.env`, and run `docker compose up -d --force-recreate caddy`. Nothing changes in Claude.
+- **Renew the API key:** in the folder of the mail server, set a new expiry date with `key update claude-cloud --expires-at <date>`, and get a new key with `key rotate claude-cloud`. The old key stops working at once. Put the new one into `mail-key.env` and run `docker compose up -d --force-recreate caddy` in the `mail-tunnel` folder. Nothing changes in Claude.
 - **See whether requests arrive:** `curl -s 127.0.0.1:20241/metrics | grep cloudflared_tunnel_response_by_code`
 
 | Symptom | Cause |
 | --- | --- |
 | Claude cannot register, or `invalid_redirect_uri` | The redirect URI in step 2 is missing or misspelled |
 | You cannot sign in | Your address is not in the policy |
-| `403` after signing in | The AUD tag or team name in step 5 is wrong, or Anthropic's addresses have changed |
+| `403` after signing in | The AUD tag or team name in step 5 is wrong, Anthropic's addresses have changed, or the API key is disabled |
 | `401` with `Invalid Bearer token` or an expired key | The API key in `mail-key.env` is wrong or expired |
 | `502` | The mail server or Caddy is not running, `MAIL_SERVER` is wrong, or `sock` does not belong to user 65532 |
 
