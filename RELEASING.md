@@ -2,7 +2,7 @@
 
 The repository must be public first: the README on npm links to it.
 
-1. On a branch, set the version in `package.json`, `package-lock.json` (`npm version <version> --no-git-tag-version` does both) and `src/mcp/server.ts`. For the first release on npm, also change the installation in `README.md` and `README.zh-CN.md` back to `npm install -g meyay-email-mcp` and remove the note there; merge that right after publishing.
+1. On a branch, set the version in `package.json`, `package-lock.json` (`npm version <version> --no-git-tag-version` does both) and `src/mcp/server.ts`.
 2. Run the CI workflow by hand (**Actions → CI → Run workflow**) and merge when it passes.
 3. From a clean checkout of `main`, publish the npm package. Look at the file list first:
    ```bash
