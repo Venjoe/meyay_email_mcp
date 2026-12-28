@@ -186,6 +186,7 @@ For full step-by-step instructions (including Entra ID app certificates, Exchang
 ## Documentation, Skill & Agent Prompts
 
 - **[`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)** — Detailed deployment, authentication, security hardening, and operations guide.
+- **[`docs/CLAUDE_CONNECTOR.md`](docs/CLAUDE_CONNECTOR.md)** — Connect Claude on the web, desktop or phone through Cloudflare, by signing in.
 - **[`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)** — Detailed Web UI (`/admin`) & passwordless CLI guide for API keys, permissions, password changes, Bind IP/Port, and audit logs.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Architecture decisions, Graph unification, encryption, SHA-256 draft verification, and threat model.
 - **[`skills/meyay-email-mcp/SKILL.md`](skills/meyay-email-mcp/SKILL.md)** — Drop-in Agent Skill (`SKILL.md`) for OpenCode, Claude Code, Codex, and other skill-compatible agents.

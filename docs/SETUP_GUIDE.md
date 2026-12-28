@@ -222,6 +222,8 @@ The Web console and `/health` answer to IP addresses, `localhost` and names with
 
 ### If you need a public address
 
+For Claude on the web, desktop or phone, follow **[Connect Claude (claude.ai)](CLAUDE_CONNECTOR.md)**: you sign in instead of copying keys. The steps below are for other clients that can send the headers of a Cloudflare service token.
+
 Some clients, such as web-based agents, cannot join your private network. Do not forward the port for them. Use a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), which needs no open port, together with Cloudflare Access, which turns strangers away before they reach the server:
 
 1. Leave `BIND_IP=127.0.0.1` and run `cloudflared` on the same computer.

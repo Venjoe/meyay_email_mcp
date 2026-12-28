@@ -58,6 +58,7 @@ meyay-email-mcp key snippet desktop --stdio
 
 - [网页和命令行管理说明（中文）](docs/ADMIN_GUIDE.md)
 - [部署指南（英文）](docs/SETUP_GUIDE.md)
+- [连接 Claude 网页版、桌面版和手机版（英文）](docs/CLAUDE_CONNECTOR.md)：只填网址并登录，不用复制密钥
 - [IMAP/SMTP 邮箱（英文）](scripts/setup-imap-notes.md)、[Gmail（英文）](scripts/setup-gmail-notes.md)、[Microsoft 365（英文）](scripts/setup-m365-app-notes.md)
 - [架构和威胁模型（英文）](docs/ARCHITECTURE.md)
 - [报告安全漏洞（英文）](SECURITY.md)
